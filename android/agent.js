@@ -3799,7 +3799,7 @@ globalThis.Il2Cpp = Il2Cpp;
 //# sourceMappingURL=index.js.map
 ;
 (() => {
-  const version = "1.5.1";
+  const version = "1.5.2";
   let boardMaterial = null;
   let buttonClickDelay = 0;
   let menu = null;
@@ -5081,7 +5081,19 @@ globalThis.Il2Cpp = Il2Cpp;
         const actor = findNearestCrittersActor(manager, target);
         if (!actor || actor.handle.isNull()) return false;
         const actorId = actor.field("actorId").value;
-        const view = PhotonViewClass.method("Get", 1).overload("UnityEngine.Component").invoke(manager);
+        let view = null;
+        try {
+          view = PhotonViewClass.method("Get", 1).overload("UnityEngine.Component").invoke(manager);
+        } catch {
+          view = null;
+        }
+        if (!view || view.handle.isNull()) {
+          try {
+            view = guard.method("get_photonView").invoke();
+          } catch {
+            view = null;
+          }
+        }
         if (!view || view.handle.isNull()) return false;
         const rpc = view.method("RPC", 3).overload("System.String", "Photon.Realtime.Player", "System.Object[]");
         const zeroObj = zeroVector.box();
@@ -7271,7 +7283,7 @@ globalThis.Il2Cpp = Il2Cpp;
                   if (!isLocalMasterClient()) {
                     sendNotification("You must be room host to use Crash Gun");
                   } else if (crashPlayerWithCritters(gunTarget)) {
-                    sendNotification("Crashed " + displayName);
+                    sendNotification("Crash sent to " + displayName);
                   } else {
                     sendNotification("Crash failed");
                   }
