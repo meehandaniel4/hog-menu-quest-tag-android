@@ -36,15 +36,16 @@ The original `run.bat` launches a Frida client on a Windows computer and connect
    termux-setup-storage
    ```
 
-3. Install `unzip`, extract the package into the Termux home directory, and enter it:
+3. Install `unzip` and extract the package in the device's **Download** folder:
 
    ```sh
    pkg update
    pkg install unzip
-   cd ~
-   unzip ~/storage/downloads/hog-menu-quest-tag-android.zip
-   cd hog-menu-quest-tag-android
+   cd /storage/emulated/0/Download
+   unzip hog-menu-quest-tag-android.zip
    ```
+
+   This creates the folder `/storage/emulated/0/Download/hog-menu-quest-tag-android`.
 
 4. Verify that Termux can obtain root:
 
@@ -58,10 +59,10 @@ The original `run.bat` launches a Frida client on a Windows computer and connect
 
 1. Start Gorilla Tag and wait until the game has finished loading.
 2. Return to Termux without closing the game.
-3. From the extracted project directory, run:
+3. Run the launcher with the full path:
 
    ```sh
-   su -c "sh '$PWD/run-android.sh'"
+   su -c "sh '/storage/emulated/0/Download/hog-menu-quest-tag-android/run-android.sh'"
    ```
 
 A successful launch ends with:
@@ -79,7 +80,7 @@ You must run the launcher again each time Gorilla Tag starts a new process.
 Keep the injector attached so logs stay visible:
 
 ```sh
-su -c "sh '$PWD/run-android.sh' --foreground"
+su -c "sh '/storage/emulated/0/Download/hog-menu-quest-tag-android/run-android.sh' --foreground"
 ```
 
 In foreground mode, pressing **Ctrl+C** detaches and unloads the injected script. Closing or restarting Gorilla Tag also unloads it.
@@ -87,7 +88,7 @@ In foreground mode, pressing **Ctrl+C** detaches and unloads the injected script
 If QuickJS reports a script-runtime issue, retry after restarting the game with V8:
 
 ```sh
-su -c "sh '$PWD/run-android.sh' --runtime v8"
+su -c "sh '/storage/emulated/0/Download/hog-menu-quest-tag-android/run-android.sh' --runtime v8"
 ```
 
 Other options:
