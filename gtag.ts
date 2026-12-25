@@ -5,7 +5,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const XRNode: any;
 
-const version = "1.4.1";
+const version = "1.4.2";
 let boardMaterial = null;
 let buttonClickDelay = 0.0;
 let menu = null;
@@ -52,17 +52,20 @@ let deleteGunDelay = 0.0;
 let removedWorldObjects = [];
 let allCosmeticsApplied = false;
 let originalCosmeticsConcat = "";
+let originalControllerCosmeticsConcat = "";
 let teleportGunDelay = 0.0;
 let copyPlayerDelay = 0.0;
 let detectorGunDelay = 0.0;
 let tagSpamDelay = 0.0;
 let tagSpamSoundIndex = 0;
-const tagSpamSounds = [8, 66, 67, 84, 106, 189];
+const tagSpamSounds = [8, 66, 67, 84, 106, 148];
 const detectorSamples = new Map();
 const playerNameTags = new Map();
 let defaultMaxJumpSpeed = null;
 let defaultJumpMultiplier = null;
 let activeSpeedName = "";
+let activeSpeedMaxJumpSpeed = 0.0;
+let activeSpeedJumpMultiplier = 0.0;
 
 let lastTime = 0.0;
 let oldSlide = null;
@@ -704,6 +707,19 @@ Il2Cpp.perform(() => {
         }
     }
 
+    function toJsString(value: any): string {
+        try {
+            if (value == null) return "";
+            if (typeof value.isNull === "function" && value.isNull()) return "";
+            if (typeof value.content === "string") return value.content;
+            let text = String(value);
+            if (text == "null") return "";
+            if (text.length >= 2 && text.charAt(0) == '"' && text.charAt(text.length - 1) == '"')
+                text = text.substring(1, text.length - 1);
+            return text;
+        } catch { return ""; }
+    }
+
     function isMenuObject(gameObject) {
         try {
             if (menu == null) return false;
@@ -711,20 +727,81 @@ Il2Cpp.perform(() => {
         } catch { return false; }
     }
 
+    function getComponentsInChildrenSafe(obj, type) {
+        try {
+            const result = obj.method("GetComponentsInChildren", 1).inflate(type).invoke(true);
+            if (!result || result.handle.isNull()) return null;
+            return result;
+        } catch { return null; }
+    }
+
+    function findDeleteTarget(collider) {
+        if (collider == null || collider.handle.isNull()) return null;
+        const hitObject = collider.method("get_gameObject").invoke();
+        if (hitObject == null || hitObject.handle.isNull()) return null;
+        if (isMenuObject(hitObject)) return null;
+        const hitRig = getComponentInParent(collider, VRRig);
+        if (hitRig && !hitRig.handle.isNull()) return null;
+
+        // If the collider sits on a child object, climb to the parent that holds the mesh.
+        let target = hitObject;
+        for (let depth = 0; depth < 4; depth++) {
+            const renderers = getComponentsInChildrenSafe(target, Renderer);
+            if (renderers != null && renderers.length > 0) break;
+            try {
+                const targetTransform = getTransform(target);
+                const parentTransform = targetTransform.method("get_parent").invoke();
+                if (!parentTransform || parentTransform.handle.isNull()) break;
+                const grandParent = parentTransform.method("get_parent").invoke();
+                if (!grandParent || grandParent.handle.isNull()) break;
+                if (parentTransform.method("get_childCount").invoke() > 8) break;
+                const parentObject = parentTransform.method("get_gameObject").invoke();
+                if (!parentObject || parentObject.handle.isNull()) break;
+                if (isMenuObject(parentObject)) break;
+                const parentName = toJsString(parentObject.method("get_name").invoke());
+                if (parentName.indexOf("Environment") >= 0 || parentName.indexOf("LocalObjects") >= 0 || parentName.indexOf("TreeRoom") >= 0) break;
+                target = parentObject;
+            } catch { break; }
+        }
+        return target;
+    }
+
+    function collectComponents(target, type) {
+        const list = [];
+        const components = getComponentsInChildrenSafe(target, type);
+        if (components != null) {
+            for (let i = 0; i < components.length; i++) {
+                try {
+                    const component = components.get(i);
+                    if (component && !component.handle.isNull()) list.push(component);
+                } catch { }
+            }
+        }
+        return list;
+    }
+
     function removeWorldObject(collider) {
         try {
             if (collider == null || collider.handle.isNull()) return;
-            const gameObject = collider.method("get_gameObject").invoke();
-            if (gameObject == null || gameObject.handle.isNull()) return;
-            if (isMenuObject(gameObject)) return;
-            const hitRig = getComponentInParent(collider, VRRig);
-            if (hitRig && !hitRig.handle.isNull()) return;
+            const target = findDeleteTarget(collider);
+            if (!target) return;
             for (const existing of removedWorldObjects) {
-                if (existing.handle.equals(gameObject.handle)) return;
+                if (existing && existing.target && !existing.target.handle.isNull() && existing.target.handle.equals(target.handle)) return;
             }
-            let objectName = String(gameObject.method("get_name").invoke());
-            gameObject.method("SetActive").invoke(false);
-            removedWorldObjects.push(gameObject);
+            let objectName = "object";
+            try {
+                const nameValue = toJsString(target.method("get_name").invoke());
+                if (nameValue) objectName = nameValue;
+            } catch { }
+            const renderers = collectComponents(target, Renderer);
+            const colliders = collectComponents(target, Collider);
+            for (const renderer of renderers) {
+                try { renderer.method("set_enabled").invoke(false); } catch { }
+            }
+            for (const worldCollider of colliders) {
+                try { worldCollider.method("set_enabled").invoke(false); } catch { }
+            }
+            removedWorldObjects.push({ target: target, renderers: renderers, colliders: colliders });
             sendNotification("Removed " + objectName);
         } catch (error) {
             console.error("Delete Gun error:", error);
@@ -734,61 +811,108 @@ Il2Cpp.perform(() => {
     function restoreWorld() {
         let restored = 0;
         for (let i = removedWorldObjects.length - 1; i >= 0; i--) {
-            try {
-                const gameObject = removedWorldObjects[i];
-                if (gameObject && !gameObject.handle.isNull()) {
-                    gameObject.method("SetActive").invoke(true);
-                    restored++;
-                }
-            } catch { }
+            const entry = removedWorldObjects[i];
+            if (!entry) continue;
+            let didRestore = false;
+            for (const renderer of entry.renderers) {
+                try {
+                    if (renderer && !renderer.handle.isNull()) {
+                        renderer.method("set_enabled").invoke(true);
+                        didRestore = true;
+                    }
+                } catch { }
+            }
+            for (const worldCollider of entry.colliders) {
+                try {
+                    if (worldCollider && !worldCollider.handle.isNull()) {
+                        worldCollider.method("set_enabled").invoke(true);
+                        didRestore = true;
+                    }
+                } catch { }
+            }
+            if (didRestore) restored++;
         }
         removedWorldObjects.length = 0;
         sendNotification("Restored " + restored + " objects");
     }
 
-    function setCosmeticsConcat(value: string) {
+    function getCosmeticsList(controller) {
         try {
-            LocalRig.field("concatStringOfCosmeticsAllowed").value = Il2Cpp.string(value);
+            const list = controller.method("get_allCosmetics").invoke();
+            if (list && !list.handle.isNull()) return list;
+        } catch { }
+        try {
+            const list = controller.field("_allCosmetics").value;
+            if (list && !list.handle.isNull()) return list;
+        } catch { }
+        try {
+            const list = controller.field("allCosmetics").value;
+            if (list && !list.handle.isNull()) return list;
+        } catch { }
+        return null;
+    }
+
+    function setCosmeticsConcat(localValue: string, controllerValue: string) {
+        try {
+            LocalRig.field("concatStringOfCosmeticsAllowed").value = Il2Cpp.string(localValue);
         } catch { }
         try {
             const controller = AssemblyCSharp.class("GorillaNetworking.CosmeticsController").field("instance").value;
             if (controller && !controller.handle.isNull()) {
-                controller.field("concatStringCosmeticsAllowed").value = Il2Cpp.string(value);
+                controller.field("concatStringCosmeticsAllowed").value = Il2Cpp.string(controllerValue);
             }
         } catch { }
     }
 
     function unlockAllCosmetics() {
+        if (allCosmeticsApplied) {
+            sendNotification("All Cosmetics active");
+            return;
+        }
         try {
             const controller = AssemblyCSharp.class("GorillaNetworking.CosmeticsController").field("instance").value;
             if (!controller || controller.handle.isNull()) {
                 sendNotification("Cosmetics not loaded yet");
                 return;
             }
-            const allCosmetics = controller.field("allCosmetics").value;
-            if (!allCosmetics || allCosmetics.handle.isNull()) {
+            const list = getCosmeticsList(controller);
+            if (!list) {
                 sendNotification("Cosmetics not loaded yet");
                 return;
             }
-            if (!allCosmeticsApplied) {
-                originalCosmeticsConcat = String(LocalRig.field("concatStringOfCosmeticsAllowed").value);
+            const count = list.method("get_Count").invoke();
+            let baseConcat = "";
+            try { baseConcat = toJsString(LocalRig.field("concatStringOfCosmeticsAllowed").value); } catch { }
+            if (!baseConcat) baseConcat = "";
+            originalCosmeticsConcat = baseConcat;
+            try { originalControllerCosmeticsConcat = toJsString(controller.field("concatStringCosmeticsAllowed").value); } catch { originalControllerCosmeticsConcat = baseConcat; }
+
+            let unlockTwo = null;
+            let unlockOne = null;
+            try { unlockTwo = controller.method("UnlockItem", 2); } catch { }
+            if (!unlockTwo) {
+                try { unlockOne = controller.method("UnlockItem", 1); } catch { }
             }
-            let unlockItem = null;
-            try { unlockItem = controller.method("UnlockItem", 1); } catch { }
-            const count = allCosmetics.method("get_Count").invoke();
-            let concat = String(LocalRig.field("concatStringOfCosmeticsAllowed").value);
+
+            let concat = baseConcat;
             let unlocked = 0;
             for (let i = 0; i < count; i++) {
-                const item = allCosmetics.method("get_Item").invoke(i);
-                const itemName = String(item.field("itemName").value);
-                if (!itemName || concat.includes(itemName)) continue;
-                if (unlockItem) {
-                    try { unlockItem.invoke(Il2Cpp.string(itemName)); } catch { }
-                }
-                concat += itemName;
-                unlocked++;
+                try {
+                    const item = list.method("get_Item").invoke(i);
+                    if (!item) continue;
+                    const itemName = toJsString(item.field("itemName").value);
+                    if (!itemName || concat.indexOf(itemName) >= 0) continue;
+                    if (unlockTwo) {
+                        try { unlockTwo.invoke(Il2Cpp.string(itemName), false); } catch { }
+                    } else if (unlockOne) {
+                        try { unlockOne.invoke(Il2Cpp.string(itemName)); } catch { }
+                    }
+                    concat += itemName;
+                    unlocked++;
+                } catch { }
             }
-            setCosmeticsConcat(concat);
+            setCosmeticsConcat(concat, concat);
+            try { controller.method("UpdateWardrobeModelsAndButtons").invoke(); } catch { }
             allCosmeticsApplied = true;
             sendNotification("Unlocked " + unlocked + " cosmetics");
         } catch (error) {
@@ -800,7 +924,13 @@ Il2Cpp.perform(() => {
     function resetAllCosmetics() {
         if (!allCosmeticsApplied) return;
         allCosmeticsApplied = false;
-        setCosmeticsConcat(originalCosmeticsConcat);
+        setCosmeticsConcat(originalCosmeticsConcat, originalControllerCosmeticsConcat || originalCosmeticsConcat);
+        try {
+            const controller = AssemblyCSharp.class("GorillaNetworking.CosmeticsController").field("instance").value;
+            if (controller && !controller.handle.isNull()) {
+                controller.method("UpdateWardrobeModelsAndButtons").invoke();
+            }
+        } catch { }
         sendNotification("Cosmetics reset");
     }
 
@@ -812,73 +942,102 @@ Il2Cpp.perform(() => {
         ["Full Chaos", ["Speed: Insane", "Fly", "Noclip", "Long Arms", "Wall Walk", "Trigger Platforms", "Iron Man", "Dash", "Zero Gravity", "Ghost", "Invisible", "Spaz Rig", "Tag Gun", "Lag Gun"]]
     ];
 
-    function applySpeed(name: string, maxJumpSpeed: number, jumpMultiplier: number) {
-        try {
-            if (defaultMaxJumpSpeed == null) {
-                defaultMaxJumpSpeed = GTPlayer.field("maxJumpSpeed").value;
-                try { defaultJumpMultiplier = GTPlayer.method("get_jumpMultiplier").invoke(); } catch { defaultJumpMultiplier = 1.0; }
-            }
-            activeSpeedName = name;
-            GTPlayer.field("maxJumpSpeed").value = maxJumpSpeed;
-            GTPlayer.method("set_jumpMultiplier").invoke(jumpMultiplier);
-            sendNotification(name + " enabled");
-        } catch (error) {
-            console.error("Speed error:", error);
+    function saveDefaultSpeed() {
+        if (defaultMaxJumpSpeed == null) {
+            try { defaultMaxJumpSpeed = GTPlayer.field("maxJumpSpeed").value; } catch { defaultMaxJumpSpeed = 6.5; }
+            try { defaultJumpMultiplier = GTPlayer.method("get_jumpMultiplier").invoke(); } catch { defaultJumpMultiplier = 1.1; }
         }
+    }
+
+    function writeSpeed(maxJumpSpeed: number, jumpMultiplier: number) {
+        try { GTPlayer.field("maxJumpSpeed").value = maxJumpSpeed; } catch { }
+        try { GTPlayer.method("set_jumpMultiplier").invoke(jumpMultiplier); } catch { }
+    }
+
+    function applySpeed(name: string, maxJumpSpeed: number, jumpMultiplier: number) {
+        saveDefaultSpeed();
+        activeSpeedName = name;
+        activeSpeedMaxJumpSpeed = maxJumpSpeed;
+        activeSpeedJumpMultiplier = jumpMultiplier;
+        writeSpeed(maxJumpSpeed, jumpMultiplier);
+        sendNotification(name + " enabled");
+    }
+
+    function enforceSpeed(name: string) {
+        if (activeSpeedName != name) return;
+        writeSpeed(activeSpeedMaxJumpSpeed, activeSpeedJumpMultiplier);
     }
 
     function resetSpeed(name: string) {
         if (activeSpeedName != name) return;
         activeSpeedName = "";
-        try {
-            GTPlayer.field("maxJumpSpeed").value = defaultMaxJumpSpeed ?? 6.5;
-            GTPlayer.method("set_jumpMultiplier").invoke(defaultJumpMultiplier ?? 1.0);
-        } catch { }
+        writeSpeed(defaultMaxJumpSpeed ?? 6.5, defaultJumpMultiplier ?? 1.1);
     }
 
     function applyPreset(index: number) {
         const preset = presetLoadouts[index];
         if (!preset) return;
-        buttons.forEach(category => {
-            category.forEach(button => {
-                if (button.enabled && button.isTogglable) {
-                    button.enabled = false;
-                    try { button.disableMethod?.(); } catch { }
+        const targetNames = preset[1];
+        const uniqueButtons: ButtonInfo[] = [];
+        const seenButtons = new Set<ButtonInfo>();
+        for (let categoryIndex = 0; categoryIndex < 11; categoryIndex++) {
+            for (const button of buttons[categoryIndex]) {
+                if (!seenButtons.has(button)) {
+                    seenButtons.add(button);
+                    uniqueButtons.push(button);
                 }
-            });
-        });
-        let enabledCount = 0;
-        for (const name of preset[1]) {
-            const button = getIndex(name);
-            if (button && button.isTogglable) {
-                button.enabled = true;
-                try { button.enableMethod?.(); } catch { }
-                enabledCount++;
             }
         }
+        for (const button of uniqueButtons) {
+            if (!button.isTogglable) continue;
+            if (button.enabled && targetNames.indexOf(button.buttonText) < 0) {
+                button.enabled = false;
+                try { button.disableMethod?.(); } catch (error) { console.error("Preset disable error:", button.buttonText, error); }
+            }
+        }
+        let enabledCount = 0;
+        for (const name of targetNames) {
+            const button = getIndex(name);
+            if (!button || !button.isTogglable) continue;
+            if (!button.enabled) {
+                button.enabled = true;
+                try { button.enableMethod?.(); } catch (error) { console.error("Preset enable error:", name, error); }
+            }
+            enabledCount++;
+        }
+        try { loadEnabled(); } catch { }
         sendNotification("Loaded " + preset[0] + " (" + enabledCount + " mods)");
     }
 
     function getRigInfo(rig) {
         try {
             const creator = rig.method("get_Creator").invoke();
+            if (!creator || creator.handle.isNull()) return { id: "", name: "" };
             return {
-                id: String(creator.method("get_UserId").invoke()),
-                name: String(creator.method("get_NickName").invoke())
+                id: toJsString(creator.method("get_UserId").invoke()),
+                name: toJsString(creator.method("get_NickName").invoke())
             };
-        } catch { return { id: "", name: "Unknown" }; }
+        } catch { return { id: "", name: "" }; }
     }
 
     function samplePlayers() {
         try {
             const vrrigs = GorillaParent.field("vrrigs").value;
+            if (!vrrigs || vrrigs.handle.isNull()) return;
             const count = vrrigs.method("get_Count").invoke();
             for (let i = 0; i < count; i++) {
-                const rig = vrrigs.method("get_Item").invoke(i);
-                if (playerIsLocal(rig)) continue;
                 try {
+                    const rig = vrrigs.method("get_Item").invoke(i);
+                    if (!rig || rig.handle.isNull() || playerIsLocal(rig)) continue;
                     const info = getRigInfo(rig);
-                    detectorSamples.set(info.id, { pos: getTransform(rig).method("get_position").invoke(), time: time });
+                    if (!info.id) continue;
+                    const pos = getTransform(rig).method("get_position").invoke();
+                    detectorSamples.set(info.id, {
+                        x: pos.field("x").value,
+                        y: pos.field("y").value,
+                        z: pos.field("z").value,
+                        time: time
+                    });
                 } catch { }
             }
         } catch { }
@@ -888,73 +1047,171 @@ Il2Cpp.perform(() => {
         const signs = [];
         const info = getRigInfo(rig);
         try {
-            const concat = String(rig.field("concatStringOfCosmeticsAllowed").value);
-            if (concat.includes("LBAAD.")) signs.push("admin cosmetic");
-            if (concat.includes("LBAAK.")) signs.push("stick cosmetic");
-            if (concat.includes("LMAPY.")) signs.push("forest guide cosmetic");
-            if (concat.includes("LBAGS.")) signs.push("illustrator cosmetic");
-            if (concat.includes("LBADE.")) signs.push("finger painter cosmetic");
-            if (concat.includes("LBANI.")) signs.push("AA creator cosmetic");
+            const concat = toJsString(rig.field("concatStringOfCosmeticsAllowed").value);
+            if (concat.indexOf("LBAAD.") >= 0) signs.push("admin cosmetic");
+            if (concat.indexOf("LBAAK.") >= 0) signs.push("stick cosmetic");
+            if (concat.indexOf("LMAPY.") >= 0) signs.push("forest guide cosmetic");
+            if (concat.indexOf("LBAGS.") >= 0) signs.push("illustrator cosmetic");
+            if (concat.indexOf("LBADE.") >= 0) signs.push("finger painter cosmetic");
+            if (concat.indexOf("LBANI.") >= 0) signs.push("AA creator cosmetic");
         } catch { }
         try {
-            const sample = detectorSamples.get(info.id);
             const pos = getTransform(rig).method("get_position").invoke();
+            const px = pos.field("x").value;
+            const py = pos.field("y").value;
+            const pz = pos.field("z").value;
+            const sample = detectorSamples.get(info.id);
             if (sample && time > sample.time) {
-                const dist = Vector3.method("Distance").invoke(pos, sample.pos);
-                const speed = dist / Math.max(0.001, time - sample.time);
+                const dx = px - sample.x;
+                const dy = py - sample.y;
+                const dz = pz - sample.z;
+                const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                const speed = distance / Math.max(0.001, time - sample.time);
                 if (speed > 12) signs.push("fast movement (" + speed.toFixed(1) + " m/s)");
             }
             try {
                 const myPos = getTransform(headCollider).method("get_position").invoke();
-                const height = pos.field("y").value - myPos.field("y").value;
+                const height = py - myPos.field("y").value;
                 if (Math.abs(height) > 12) signs.push("far in the air (fly or teleport)");
             } catch { }
             try {
-                const rightHand = rig.field("rightHandTransform").value.method("get_position").invoke();
-                const leftHand = rig.field("leftHandTransform").value.method("get_position").invoke();
-                if (Vector3.method("Distance").invoke(rightHand, pos) > 1.5 || Vector3.method("Distance").invoke(leftHand, pos) > 1.5) signs.push("long arms");
+                const rightTransform = rig.field("rightHandTransform").value;
+                const leftTransform = rig.field("leftHandTransform").value;
+                let handDistance = 0;
+                if (rightTransform && !rightTransform.handle.isNull()) {
+                    const rightHand = rightTransform.method("get_position").invoke();
+                    handDistance = Math.max(handDistance, Math.sqrt(Math.pow(rightHand.field("x").value - px, 2) + Math.pow(rightHand.field("y").value - py, 2) + Math.pow(rightHand.field("z").value - pz, 2)));
+                }
+                if (leftTransform && !leftTransform.handle.isNull()) {
+                    const leftHand = leftTransform.method("get_position").invoke();
+                    handDistance = Math.max(handDistance, Math.sqrt(Math.pow(leftHand.field("x").value - px, 2) + Math.pow(leftHand.field("y").value - py, 2) + Math.pow(leftHand.field("z").value - pz, 2)));
+                }
+                if (handDistance > 1.5) signs.push("long arms");
             } catch { }
         } catch { }
         return { info: info, signs: signs };
     }
 
+    function getTmpFont() {
+        try {
+            const localText = LocalRig.field("playerText1").value;
+            if (localText && !localText.handle.isNull()) {
+                const font = localText.method("get_font").invoke();
+                if (font && !font.handle.isNull()) return font;
+            }
+        } catch { }
+        try {
+            const motdObject = getObject("Environment Objects/LocalObjects_Prefab/TreeRoom/motdHeadingText");
+            if (motdObject && !motdObject.handle.isNull()) {
+                const motdTitle = getComponent(motdObject, TextMeshPro);
+                if (motdTitle && !motdTitle.handle.isNull()) {
+                    const font = motdTitle.method("get_font").invoke();
+                    if (font && !font.handle.isNull()) return font;
+                }
+            }
+        } catch { }
+        return null;
+    }
+
+    function getRigFromCollider(collider) {
+        try {
+            if (!collider || collider.handle.isNull()) return null;
+            const rig = getComponentInParent(collider, VRRig);
+            if (!rig || rig.handle.isNull()) return null;
+            return rig;
+        } catch { return null; }
+    }
+
+    function destroyNameTag(entry) {
+        try {
+            if (entry && entry.tag && !entry.tag.handle.isNull()) {
+                Destroy(entry.tag.method("get_gameObject").invoke());
+            }
+        } catch { }
+    }
+
     function clearPlayerNameTags() {
-        playerNameTags.forEach(tag => {
-            try {
-                if (tag && !tag.handle.isNull()) Destroy(tag.method("get_gameObject").invoke());
-            } catch { }
-        });
+        playerNameTags.forEach(entry => destroyNameTag(entry));
         playerNameTags.clear();
     }
 
     function updatePlayerNameTags() {
         try {
             const vrrigs = GorillaParent.field("vrrigs").value;
+            if (!vrrigs || vrrigs.handle.isNull()) return;
             const count = vrrigs.method("get_Count").invoke();
-            const motdTitle = getComponent(getObject("Environment Objects/LocalObjects_Prefab/TreeRoom/motdHeadingText"), TextMeshPro);
-            const font = motdTitle.method("get_font").invoke();
+            const font = getTmpFont();
+            const wanted = new Set<string>();
             for (let i = 0; i < count; i++) {
-                const rig = vrrigs.method("get_Item").invoke(i);
-                if (playerIsLocal(rig)) continue;
-                const info = getRigInfo(rig);
-                let tag = playerNameTags.get(info.id);
                 try {
-                    if (!tag || tag.handle.isNull()) {
-                        const tagObject = GameObject.new("HogNameTag");
-                        tag = addComponent(tagObject, TextMeshPro);
-                        tag.method("set_font").invoke(font);
-                        tag.method("set_fontSize").invoke(3);
-                        try { tag.method("set_color").invoke(textColor); } catch { }
-                        getTransform(tagObject).method("set_localScale").invoke([0.1, 0.1, 0.1]);
-                        playerNameTags.set(info.id, tag);
+                    const rig = vrrigs.method("get_Item").invoke(i);
+                    if (!rig || rig.handle.isNull() || playerIsLocal(rig)) continue;
+                    const info = getRigInfo(rig);
+                    if (!info.name) continue;
+                    const key = info.id || info.name;
+                    wanted.add(key);
+                    let entry = playerNameTags.get(key);
+                    let valid = false;
+                    if (entry && entry.tag && !entry.tag.handle.isNull()) {
+                        try {
+                            const checkObject = entry.tag.method("get_gameObject").invoke();
+                            if (checkObject && !checkObject.handle.isNull()) {
+                                const checkTransform = getTransform(checkObject);
+                                if (checkTransform && !checkTransform.handle.isNull()) valid = true;
+                            }
+                        } catch { valid = false; }
                     }
-                    tag.method("set_text").invoke(Il2Cpp.string(info.name));
-                    const headPosition = getTransform(rig).method("get_position").invoke();
-                    getTransform(tag.method("get_gameObject").invoke()).method("set_position").invoke(Vector3.method("op_Addition", 2).invoke(headPosition, [0, 0.6, 0]));
+                    if (!valid) {
+                        destroyNameTag(entry);
+                        const tagObject = GameObject.new("HogNameTag");
+                        const tag = addComponent(tagObject, TextMeshPro);
+                        if (font) {
+                            try { tag.method("set_font").invoke(font); } catch { }
+                        }
+                        try { tag.method("set_fontSize").invoke(4.8); } catch { }
+                        try { tag.method("set_alignment").invoke(514); } catch { }
+                        try { tag.method("set_color").invoke(textColor); } catch { }
+                        try { tag.method("set_richText").invoke(false); } catch { }
+                        getTransform(tagObject).method("set_localScale").invoke([0.25, 0.25, 0.25]);
+                        entry = { tag: tag, text: "" };
+                        playerNameTags.set(key, entry);
+                    }
+                    if (entry.text != info.name) {
+                        entry.tag.method("set_text").invoke(Il2Cpp.string(info.name));
+                        entry.text = info.name;
+                    }
+                    let anchorPos = getTransform(rig).method("get_position").invoke();
+                    try {
+                        const headMesh = rig.field("headMesh").value;
+                        if (headMesh && !headMesh.handle.isNull()) {
+                            anchorPos = getTransform(headMesh).method("get_position").invoke();
+                        }
+                    } catch { }
+                    let scaleFactor = 1.0;
+                    try {
+                        const value = rig.field("scaleFactor").value;
+                        if (typeof value == "number" && value > 0.05 && value < 20) scaleFactor = value;
+                    } catch { }
+                    const tagPosition = Vector3.method("op_Addition", 2).invoke(anchorPos, [0, 0.35 * scaleFactor, 0]);
+                    const tagTransform = getTransform(entry.tag.method("get_gameObject").invoke());
+                    tagTransform.method("set_position").invoke(tagPosition);
+                    tagTransform.method("set_localScale").invoke([0.25 * scaleFactor, 0.25 * scaleFactor, 0.25 * scaleFactor]);
+                    try {
+                        const localHead = getTransform(headCollider).method("get_position").invoke();
+                        const direction = Vector3.method("op_Subtraction", 2).invoke(localHead, tagPosition);
+                        const rotation = Quaternion.method("LookRotation", 1).invoke(direction);
+                        tagTransform.method("set_rotation").invoke(Quaternion.method("op_Multiply", 2).invoke(rotation, Quaternion.method("Euler").invoke(0, 180, 0)));
+                    } catch { }
                 } catch (error) {
                     console.error("Player Names error:", error);
                 }
             }
+            playerNameTags.forEach((entry, key) => {
+                if (!wanted.has(key)) {
+                    destroyNameTag(entry);
+                    playerNameTags.delete(key);
+                }
+            });
         } catch (error) {
             console.error("Player Names error:", error);
         }
@@ -1840,24 +2097,28 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Speed: Low",
                 enableMethod: () => applySpeed("Speed: Low", 7.5, 1.15),
+                method: () => enforceSpeed("Speed: Low"),
                 disableMethod: () => resetSpeed("Speed: Low"),
                 toolTip: "Slight speed boost."
             }),
             new ButtonInfo({
                 buttonText: "Speed: Medium",
                 enableMethod: () => applySpeed("Speed: Medium", 9.0, 1.5),
+                method: () => enforceSpeed("Speed: Medium"),
                 disableMethod: () => resetSpeed("Speed: Medium"),
                 toolTip: "Medium speed boost."
             }),
             new ButtonInfo({
                 buttonText: "Speed: High",
                 enableMethod: () => applySpeed("Speed: High", 11.0, 1.85),
+                method: () => enforceSpeed("Speed: High"),
                 disableMethod: () => resetSpeed("Speed: High"),
                 toolTip: "Fast speed boost."
             }),
             new ButtonInfo({
                 buttonText: "Speed: Insane",
                 enableMethod: () => applySpeed("Speed: Insane", 14.0, 2.2),
+                method: () => enforceSpeed("Speed: Insane"),
                 disableMethod: () => resetSpeed("Speed: Insane"),
                 toolTip: "Very fast speed boost. Very blatant."
             }),
@@ -2082,7 +2343,7 @@ Il2Cpp.perform(() => {
             }),
             new ButtonInfo({
                 buttonText: "All Cosmetics",
-                method: () => unlockAllCosmetics(),
+                enableMethod: () => unlockAllCosmetics(),
                 disableMethod: () => resetAllCosmetics(),
                 isTogglable: true,
                 toolTip: "Unlocks all cosmetics on your client."
@@ -2094,8 +2355,8 @@ Il2Cpp.perform(() => {
                         const gunData = renderGun();
                         const ray = gunData.ray;
                         if (ray && rightTrigger && time > teleportGunDelay) {
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (gunTarget && !gunTarget.handle.isNull() && !playerIsLocal(gunTarget)) {
+                            const gunTarget = getRigFromCollider(ray.method("get_collider").invoke());
+                            if (gunTarget && !playerIsLocal(gunTarget)) {
                                 teleportGunDelay = time + 0.5;
                                 teleportPlayer(getTransform(gunTarget).method("get_position").invoke());
                                 rigidbody.method("set_velocity").invoke(zeroVector);
@@ -2114,8 +2375,8 @@ Il2Cpp.perform(() => {
                         const gunData = renderGun();
                         const ray = gunData.ray;
                         if (ray && rightTrigger && time > copyPlayerDelay) {
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (gunTarget && !gunTarget.handle.isNull() && !playerIsLocal(gunTarget)) {
+                            const gunTarget = getRigFromCollider(ray.method("get_collider").invoke());
+                            if (gunTarget && !playerIsLocal(gunTarget)) {
                                 copyPlayerDelay = time + 0.5;
                                 const info = getRigInfo(gunTarget);
                                 setPlayerName(info.name);
@@ -2136,7 +2397,15 @@ Il2Cpp.perform(() => {
                 method: () => {
                     if (time > tagSpamDelay) {
                         tagSpamDelay = time + 0.12;
-                        LocalRig.method("PlayHandTapLocal").invoke(tagSpamSounds[tagSpamSoundIndex], false, 0.3);
+                        let soundIndex = tagSpamSounds[tagSpamSoundIndex % tagSpamSounds.length];
+                        try {
+                            const materialData = GTPlayer.method("get_materialData").invoke();
+                            if (materialData && !materialData.handle.isNull()) {
+                                const count = materialData.method("get_Count").invoke();
+                                if (count > 0 && soundIndex >= count) soundIndex = 8 % count;
+                            }
+                        } catch { }
+                        LocalRig.method("PlayHandTapLocal").invoke(soundIndex, false, 0.5);
                     }
                 },
                 isTogglable: true,
@@ -3058,13 +3327,13 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Detector Gun",
                 method: () => {
-                    samplePlayers();
+                    if (frameCount % 10 == 0) samplePlayers();
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
                         if (ray && rightTrigger && time > detectorGunDelay) {
-                            const gunTarget = getComponentInParent(ray.method("get_collider").invoke(), VRRig);
-                            if (gunTarget && !gunTarget.handle.isNull() && !playerIsLocal(gunTarget)) {
+                            const gunTarget = getRigFromCollider(ray.method("get_collider").invoke());
+                            if (gunTarget && !playerIsLocal(gunTarget)) {
                                 detectorGunDelay = time + 0.5;
                                 const result = detectPlayerSigns(gunTarget);
                                 const summary = result.signs.length > 0 ? "Signs: " + result.signs.join(", ") : "No visible signs";
