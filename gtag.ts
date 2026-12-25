@@ -5,7 +5,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const XRNode: any;
 
-const version = "1.5.0";
+const version = "1.5.1";
 let boardMaterial = null;
 let buttonClickDelay = 0.0;
 let menu = null;
@@ -49,14 +49,7 @@ let splashDelay = 0.0;
 let lagGunDelay = 0.0;
 let deleteGunDelay = 0.0;
 let kickGunDelay = 0.0;
-let kickInProgress = false;
-let kickTargetId = "";
-let kickTargetName = "";
-let kickFloodLeft = 0;
-let kickDeadline = 0.0;
-let kickEventData = null;
-let kickRaiseMethod = null;
-let kickNeoMaster = null;
+let crashGunDelay = 0.0;
 let nextRpcFlushTime = 0.0;
 
 let removedWorldObjects = [];
@@ -150,6 +143,8 @@ Il2Cpp.perform(() => {
     const GorillaVelocityTracker = AssemblyCSharp.class("GorillaLocomotion.Climbing.GorillaVelocityTracker");
     const PhotonNetwork = PhotonUnityNetworking.class("Photon.Pun.PhotonNetwork");
     const RpcTarget = PhotonUnityNetworking.class("Photon.Pun.RpcTarget");
+    const PhotonViewClass = PhotonUnityNetworking.class("Photon.Pun.PhotonView");
+    const CrittersManagerClass = AssemblyCSharp.class("CrittersManager");
 
     const GameObject = UnityEngineCore.class("UnityEngine.GameObject");
     const Object = UnityEngineCore.class("UnityEngine.Object");
@@ -1269,34 +1264,6 @@ Il2Cpp.perform(() => {
         try { return !!PhotonNetwork.method("get_IsMasterClient").invoke(); } catch { return false; }
     }
 
-    function isTargetMasterClient(rig): boolean {
-        try {
-            const creator = rig.method("get_Creator").invoke();
-            if (!creator || creator.handle.isNull()) return false;
-            try { return !!creator.method("get_IsMasterClient").invoke(); } catch { }
-            const master = PhotonNetwork.method("get_MasterClient").invoke();
-            if (!master || master.handle.isNull()) return false;
-            return creator.method("get_ActorNumber").invoke() == master.method("get_ActorNumber").invoke();
-        } catch { return false; }
-    }
-
-    function isPlayerIdInRoom(targetId: string): boolean {
-        if (!targetId) return false;
-        try {
-            const vrrigs = GorillaParent.field("vrrigs").value;
-            if (!vrrigs || vrrigs.handle.isNull()) return false;
-            const count = vrrigs.method("get_Count").invoke();
-            for (let i = 0; i < count; i++) {
-                try {
-                    const rig = vrrigs.method("get_Item").invoke(i);
-                    if (!rig || rig.handle.isNull() || playerIsLocal(rig)) continue;
-                    if (getRigInfo(rig).id == targetId) return true;
-                } catch { }
-            }
-        } catch { }
-        return false;
-    }
-
     function kickPlayerDirect(rig): boolean {
         try {
             const creator = rig.method("get_Creator").invoke();
@@ -1308,99 +1275,76 @@ Il2Cpp.perform(() => {
         } catch { return false; }
     }
 
-    function prepareKickEventData(): boolean {
-        kickEventData = null;
-        kickRaiseMethod = null;
-        kickNeoMaster = null;
+    function boxBool(value: boolean) {
         try {
-            const ht = Il2Cpp.corlib.class("System.Collections.Hashtable").new();
-            const keyZero = PhotonNetwork.field("keyByteZero").value;
-            const keySix = PhotonNetwork.field("keyByteSix").value;
-            const keySeven = PhotonNetwork.field("keyByteSeven").value;
-            if (!keyZero || !keySix || !keySeven) return false;
-            const timeObj = boxInt32(PhotonNetwork.method("get_ServerTimestamp").invoke());
-            let viewId = 0;
-            try { viewId = PhotonNetwork.method("AllocateViewID", 1).invoke(0); } catch { viewId = 0; }
-            const viewObj = boxInt32(viewId);
-            if (!timeObj || !viewObj) return false;
-            ht.method("set_Item", 2).invoke(keyZero, Il2Cpp.string("GameMode"));
-            ht.method("set_Item", 2).invoke(keySix, timeObj);
-            ht.method("set_Item", 2).invoke(keySeven, viewObj);
-            const raiseClass = AssemblyCSharp.class("NetworkSystemRaiseEvent");
-            const neoMaster = raiseClass.field("neoMaster").value;
-            if (!neoMaster || neoMaster.handle.isNull()) return false;
-            kickNeoMaster = neoMaster;
-            kickRaiseMethod = raiseClass.method("RaiseEvent", 4);
-            kickEventData = ht;
+            const data = Memory.alloc(1);
+            data.writeU8(value ? 1 : 0);
+            return new Il2Cpp.ValueType(data, Il2Cpp.corlib.class("System.Boolean").type).box();
+        } catch { return null; }
+    }
+
+    function findNearestCrittersActor(manager, target) {
+        try {
+            const actors = manager.field("crittersActors").value;
+            if (!actors || actors.handle.isNull()) return null;
+            const targetPos = getTransform(target).method("get_position").invoke();
+            const count = actors.method("get_Count").invoke();
+            let bestActor = null;
+            let bestDistance = 2147483647;
+            for (let i = 0; i < count; i++) {
+                try {
+                    const actor = actors.method("get_Item").invoke(i);
+                    if (!actor || actor.handle.isNull()) continue;
+                    if (actor.field("parentActorId").value != -1) continue;
+                    const actorType = actor.field("crittersActorType").value;
+                    let typeNumber = actorType;
+                    if (actorType && actorType.field) typeNumber = actorType.field("value__").value;
+                    if (typeNumber == 9) continue;
+                    const actorPos = getTransform(actor).method("get_position").invoke();
+                    const distance = Vector3.method("Distance", 2).invoke(actorPos, targetPos);
+                    if (distance < bestDistance) {
+                        bestDistance = distance;
+                        bestActor = actor;
+                    }
+                } catch { }
+            }
+            return bestActor;
+        } catch { return null; }
+    }
+
+    function crashPlayerWithCritters(target): boolean {
+        try {
+            const manager = CrittersManagerClass.field("instance").value;
+            if (!manager || manager.handle.isNull()) return false;
+            const guard = manager.field("guard").value;
+            if (!guard || guard.handle.isNull()) return false;
+            const netPlayer = target.method("get_Creator").invoke();
+            if (!netPlayer || netPlayer.handle.isNull()) return false;
+            const targetPlayer = netPlayer.method("GetPlayerRef").invoke();
+            if (!targetPlayer || targetPlayer.handle.isNull()) return false;
+            const actor = findNearestCrittersActor(manager, target);
+            if (!actor || actor.handle.isNull()) return false;
+            const actorId = actor.field("actorId").value;
+            const view = PhotonViewClass.method("Get", 1).overload("UnityEngine.Component").invoke(manager);
+            if (!view || view.handle.isNull()) return false;
+            const rpc = view.method("RPC", 3).overload("System.String", "Photon.Realtime.Player", "System.Object[]");
+            const zeroObj = zeroVector.box();
+            const identityObj = identityQuaternion.box();
+            const grabbedId = boxInt32(actorId);
+            const grabberId = boxInt32(actorId);
+            const grabFlag = boxBool(false);
+            const releaseFlag = boxBool(false);
+            if (!zeroObj || !identityObj || !grabbedId || !grabberId || !grabFlag || !releaseFlag) return false;
+            guard.method("TransferOwnership", 2).invoke(netPlayer, Il2Cpp.string(""));
+            const grabArray = Il2Cpp.array(SystemObject, [grabbedId, grabberId, identityObj, zeroObj, grabFlag]);
+            rpc.invoke(Il2Cpp.string("RemoteCrittersActorGrabbedby"), targetPlayer, grabArray);
+            const releaseArray = Il2Cpp.array(SystemObject, [grabbedId, releaseFlag, identityObj, zeroObj, zeroObj, zeroObj]);
+            rpc.invoke(Il2Cpp.string("RemoteCritterActorReleased"), targetPlayer, releaseArray);
+            sendAllOutgoing();
             return true;
         } catch (error) {
-            console.error("Kick Gun event error:", error);
-            kickEventData = null;
-            kickRaiseMethod = null;
-            kickNeoMaster = null;
+            console.error("Crash Gun error:", error);
             return false;
-        }
-    }
-
-    function sendKickEventOnce(): boolean {
-        try {
-            if (!kickEventData || !kickRaiseMethod || !kickNeoMaster) return false;
-            kickRaiseMethod.invoke(202, kickEventData, kickNeoMaster, true);
-            return true;
-        } catch { return false; }
-    }
-
-    function startKickFlood(rig, info) {
-        kickTargetId = info.id || "";
-        kickTargetName = info.name || "player";
-        if (!kickTargetId) {
-            sendNotification("Kick failed: no player id");
-            return;
-        }
-        if (!prepareKickEventData()) {
-            sendNotification("Kick not supported on this game version");
-            return;
-        }
-        kickInProgress = true;
-        kickFloodLeft = 3965;
-        kickDeadline = time + 10.0;
-        sendNotification("Kicking " + kickTargetName + "...");
-    }
-
-    function stopKickFlood() {
-        kickInProgress = false;
-        kickFloodLeft = 0;
-        kickEventData = null;
-        kickRaiseMethod = null;
-        kickNeoMaster = null;
-    }
-
-    function updateKickFlood() {
-        if (!kickInProgress) return;
-        try {
-            if (!isPlayerIdInRoom(kickTargetId)) {
-                stopKickFlood();
-                sendNotification("Kicked " + kickTargetName);
-                return;
-            }
-            if (time > kickDeadline) {
-                kickDeadline = time + 10.0;
-                kickFloodLeft = 3965;
-                if (!prepareKickEventData()) {
-                    stopKickFlood();
-                    sendNotification("Kick failed");
-                    return;
-                }
-                sendNotification("Still kicking " + kickTargetName + "...");
-            }
-            if (kickFloodLeft > 0) {
-                const batch = Math.min(400, kickFloodLeft);
-                for (let i = 0; i < batch; i++) sendKickEventOnce();
-                kickFloodLeft -= batch;
-            }
-        } catch (error) {
-            console.error("Kick Gun error:", error);
-            stopKickFlood();
         }
     }
 
@@ -3545,10 +3489,6 @@ Il2Cpp.perform(() => {
             new ButtonInfo({
                 buttonText: "Kick Gun",
                 method: () => {
-                    if (kickInProgress) {
-                        updateKickFlood();
-                        return;
-                    }
                     if (rightGrab) {
                         const gunData = renderGun();
                         const ray = gunData.ray;
@@ -3558,21 +3498,46 @@ Il2Cpp.perform(() => {
                             if (gunTarget && !playerIsLocal(gunTarget)) {
                                 const info = getRigInfo(gunTarget);
                                 const displayName = info.name || "player";
-                                if (isLocalMasterClient()) {
-                                    if (kickPlayerDirect(gunTarget)) sendNotification("Kicked " + displayName);
-                                    else sendNotification("Kick failed");
-                                } else if (isTargetMasterClient(gunTarget)) {
-                                    startKickFlood(gunTarget, info);
+                                if (!isLocalMasterClient()) {
+                                    sendNotification("You must be room host to use Kick Gun");
+                                } else if (kickPlayerDirect(gunTarget)) {
+                                    sendNotification("Kicked " + displayName);
                                 } else {
-                                    sendNotification("Only the host can be kicked when you are not host");
+                                    sendNotification("Kick failed");
                                 }
                             }
                         }
                     }
                 },
-                disableMethod: () => stopKickFlood(),
                 isTogglable: true,
-                toolTip: "Kicks whoever you shoot. Any player if you are host. If not, only the host can be kicked."
+                toolTip: "Kicks whoever you shoot. Only works when you are room host."
+            }),
+
+            new ButtonInfo({
+                buttonText: "Crash Gun",
+                method: () => {
+                    if (rightGrab) {
+                        const gunData = renderGun();
+                        const ray = gunData.ray;
+                        if (ray && rightTrigger && time > crashGunDelay) {
+                            crashGunDelay = time + 1.0;
+                            const gunTarget = getRigFromCollider(ray.method("get_collider").invoke());
+                            if (gunTarget && !playerIsLocal(gunTarget)) {
+                                const info = getRigInfo(gunTarget);
+                                const displayName = info.name || "player";
+                                if (!isLocalMasterClient()) {
+                                    sendNotification("You must be room host to use Crash Gun");
+                                } else if (crashPlayerWithCritters(gunTarget)) {
+                                    sendNotification("Crashed " + displayName);
+                                } else {
+                                    sendNotification("Crash failed");
+                                }
+                            }
+                        }
+                    }
+                },
+                isTogglable: true,
+                toolTip: "Crashes whoever you shoot. Only works when you are room host."
             }),
         ],
         [ // Safety Mods [10]
@@ -3616,6 +3581,16 @@ Il2Cpp.perform(() => {
                     }
                 },
                 toolTip: "When someone with the stick joins, you get disconnected.",
+            }),
+
+            new ButtonInfo({
+                buttonText: "Flush RPCs",
+                isTogglable: false,
+                method: () => {
+                    sendAllOutgoing();
+                    sendNotification("Flushed RPCs");
+                },
+                toolTip: "Sends queued network calls now and raises RPC limits."
             }),
         ],
 
