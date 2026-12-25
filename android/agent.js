@@ -3799,7 +3799,7 @@ globalThis.Il2Cpp = Il2Cpp;
 //# sourceMappingURL=index.js.map
 ;
 (() => {
-  const version = "1.4.2";
+  const version = "1.5.0";
   let boardMaterial = null;
   let buttonClickDelay = 0;
   let menu = null;
@@ -3832,6 +3832,16 @@ globalThis.Il2Cpp = Il2Cpp;
   let splashDelay = 0;
   let lagGunDelay = 0;
   let deleteGunDelay = 0;
+  let kickGunDelay = 0;
+  let kickInProgress = false;
+  let kickTargetId = "";
+  let kickTargetName = "";
+  let kickFloodLeft = 0;
+  let kickDeadline = 0;
+  let kickEventData = null;
+  let kickRaiseMethod = null;
+  let kickNeoMaster = null;
+  let nextRpcFlushTime = 0;
   let removedWorldObjects = [];
   let allCosmeticsApplied = false;
   let originalCosmeticsConcat = "";
@@ -3841,7 +3851,8 @@ globalThis.Il2Cpp = Il2Cpp;
   let detectorGunDelay = 0;
   let tagSpamDelay = 0;
   let tagSpamSoundIndex = 0;
-  const tagSpamSounds = [8, 66, 67, 84, 106, 148];
+  let addedCosmeticNames = [];
+  let lastCosmeticsTry = -10;
   const detectorSamples = /* @__PURE__ */ new Map();
   const playerNameTags = /* @__PURE__ */ new Map();
   let defaultMaxJumpSpeed = null;
@@ -4025,12 +4036,30 @@ globalThis.Il2Cpp = Il2Cpp;
       GTPlayer.method("TeleportTo", 3).invoke(world2Player(position), getTransform(GTPlayer).method("get_rotation").invoke(), false);
     }
     function sendAllOutgoing() {
-      MonkeAgentInst.field("rpcErrorMax").value = Number.MAX_SAFE_INTEGER;
-      MonkeAgentInst.field("rpcCallLimit").value = Number.MAX_SAFE_INTEGER;
-      MonkeAgentInst.field("logErrorMax").value = Number.MAX_SAFE_INTEGER;
-      PhotonNetwork.method("set_MaxResendsBeforeDisconnect").invoke(Number.MAX_SAFE_INTEGER);
-      PhotonNetwork.method("set_QuickResends").invoke(Number.MAX_SAFE_INTEGER);
-      PhotonNetwork.method("SendAllOutgoingCommands").invoke();
+      try {
+        MonkeAgentInst.field("rpcErrorMax").value = 2147483647;
+      } catch {
+      }
+      try {
+        MonkeAgentInst.field("rpcCallLimit").value = 2147483647;
+      } catch {
+      }
+      try {
+        MonkeAgentInst.field("logErrorMax").value = 2147483647;
+      } catch {
+      }
+      try {
+        PhotonNetwork.method("set_MaxResendsBeforeDisconnect").invoke(2147483647);
+      } catch {
+      }
+      try {
+        PhotonNetwork.method("set_QuickResends").invoke(2147483647);
+      } catch {
+      }
+      try {
+        PhotonNetwork.method("SendAllOutgoingCommands").invoke();
+      } catch {
+      }
     }
     function serialize() {
       PhotonNetwork.method("RunViewUpdate").invoke();
@@ -4190,11 +4219,14 @@ globalThis.Il2Cpp = Il2Cpp;
     }
     function loadEnabled() {
       buttons[12].splice(1);
+      const seen = /* @__PURE__ */ new Set();
       buttons.forEach((buttonList, index) => {
         if (index != 12 && index != 11) {
           buttonList.forEach((button) => {
-            if (button.enabled)
+            if (button.enabled && !seen.has(button)) {
+              seen.add(button);
               buttons[12].push(button);
+            }
           });
         }
       });
@@ -4373,12 +4405,26 @@ globalThis.Il2Cpp = Il2Cpp;
     }
     function getComponentsInChildrenSafe(obj, type) {
       try {
-        const result = obj.method("GetComponentsInChildren", 1).inflate(type).invoke(true);
-        if (!result || result.handle.isNull()) return null;
-        return result;
+        let zeroArgMethod = null;
+        for (const method of obj.class.methods) {
+          if (method.name != "GetComponentsInChildren" || method.isStatic || !method.isGeneric || method.generics.length != 1) continue;
+          if (method.parameterCount == 1) {
+            try {
+              const result = method.bind(obj).inflate(type).invoke(true);
+              if (result && !result.handle.isNull()) return result;
+            } catch {
+            }
+          } else if (method.parameterCount == 0) {
+            zeroArgMethod = method;
+          }
+        }
+        if (zeroArgMethod) {
+          const result = zeroArgMethod.bind(obj).inflate(type).invoke();
+          if (result && !result.handle.isNull()) return result;
+        }
       } catch {
-        return null;
       }
+      return null;
     }
     function findDeleteTarget(collider) {
       if (collider == null || collider.handle.isNull()) return null;
@@ -4440,19 +4486,37 @@ globalThis.Il2Cpp = Il2Cpp;
         }
         const renderers = collectComponents(target, Renderer);
         const colliders = collectComponents(target, Collider);
+        const rendererStates = [];
         for (const renderer of renderers) {
           try {
+            let wasEnabled = true;
+            try {
+              wasEnabled = !!renderer.method("get_enabled").invoke();
+            } catch {
+            }
             renderer.method("set_enabled").invoke(false);
+            rendererStates.push({ component: renderer, wasEnabled });
           } catch {
           }
         }
+        const colliderStates = [];
         for (const worldCollider of colliders) {
           try {
+            let wasEnabled = true;
+            try {
+              wasEnabled = !!worldCollider.method("get_enabled").invoke();
+            } catch {
+            }
             worldCollider.method("set_enabled").invoke(false);
+            colliderStates.push({ component: worldCollider, wasEnabled });
           } catch {
           }
         }
-        removedWorldObjects.push({ target, renderers, colliders });
+        if (rendererStates.length == 0 && colliderStates.length == 0) {
+          sendNotification("Could not remove " + objectName);
+          return;
+        }
+        removedWorldObjects.push({ target, renderers: rendererStates, colliders: colliderStates });
         sendNotification("Removed " + objectName);
       } catch (error) {
         console.error("Delete Gun error:", error);
@@ -4464,19 +4528,19 @@ globalThis.Il2Cpp = Il2Cpp;
         const entry = removedWorldObjects[i];
         if (!entry) continue;
         let didRestore = false;
-        for (const renderer of entry.renderers) {
+        for (const state of entry.renderers || []) {
           try {
-            if (renderer && !renderer.handle.isNull()) {
-              renderer.method("set_enabled").invoke(true);
+            if (state.component && !state.component.handle.isNull()) {
+              state.component.method("set_enabled").invoke(state.wasEnabled !== false);
               didRestore = true;
             }
           } catch {
           }
         }
-        for (const worldCollider of entry.colliders) {
+        for (const state of entry.colliders || []) {
           try {
-            if (worldCollider && !worldCollider.handle.isNull()) {
-              worldCollider.method("set_enabled").invoke(true);
+            if (state.component && !state.component.handle.isNull()) {
+              state.component.method("set_enabled").invoke(state.wasEnabled !== false);
               didRestore = true;
             }
           } catch {
@@ -4519,6 +4583,7 @@ globalThis.Il2Cpp = Il2Cpp;
       }
     }
     function unlockAllCosmetics() {
+      lastCosmeticsTry = time;
       if (allCosmeticsApplied) {
         sendNotification("All Cosmetics active");
         return;
@@ -4535,17 +4600,19 @@ globalThis.Il2Cpp = Il2Cpp;
           return;
         }
         const count = list.method("get_Count").invoke();
-        let baseConcat = "";
+        if (count <= 0) {
+          sendNotification("Cosmetics not loaded yet");
+          return;
+        }
+        originalCosmeticsConcat = "";
         try {
-          baseConcat = toJsString(LocalRig.field("concatStringOfCosmeticsAllowed").value);
+          originalCosmeticsConcat = toJsString(LocalRig.field("concatStringOfCosmeticsAllowed").value);
         } catch {
         }
-        if (!baseConcat) baseConcat = "";
-        originalCosmeticsConcat = baseConcat;
+        originalControllerCosmeticsConcat = "";
         try {
           originalControllerCosmeticsConcat = toJsString(controller.field("concatStringCosmeticsAllowed").value);
         } catch {
-          originalControllerCosmeticsConcat = baseConcat;
         }
         let unlockTwo = null;
         let unlockOne = null;
@@ -4559,30 +4626,64 @@ globalThis.Il2Cpp = Il2Cpp;
           } catch {
           }
         }
-        let concat = baseConcat;
+        let isOwnedFn = null;
+        try {
+          isOwnedFn = controller.method("IsOwnedByPlayFabID", 1);
+        } catch {
+        }
+        let ownedSet = null;
+        try {
+          const setValue = LocalRig.field("_playerOwnedCosmetics").value;
+          if (setValue && !setValue.handle.isNull()) ownedSet = setValue;
+        } catch {
+        }
+        let concat = originalControllerCosmeticsConcat || originalCosmeticsConcat || "";
         let unlocked = 0;
+        const addedNames = [];
         for (let i = 0; i < count; i++) {
           try {
             const item = list.method("get_Item").invoke(i);
             if (!item) continue;
             const itemName = toJsString(item.field("itemName").value);
-            if (!itemName || concat.indexOf(itemName) >= 0) continue;
-            if (unlockTwo) {
+            if (!itemName) continue;
+            if (concat.indexOf(itemName) < 0) concat += itemName;
+            let alreadyOwned = false;
+            if (isOwnedFn) {
               try {
-                unlockTwo.invoke(Il2Cpp.string(itemName), false);
+                alreadyOwned = !!isOwnedFn.invoke(Il2Cpp.string(itemName));
               } catch {
               }
-            } else if (unlockOne) {
+            } else if (ownedSet) {
               try {
-                unlockOne.invoke(Il2Cpp.string(itemName));
+                alreadyOwned = !!ownedSet.method("Contains", 1).invoke(Il2Cpp.string(itemName));
               } catch {
               }
             }
-            concat += itemName;
-            unlocked++;
+            if (!alreadyOwned) {
+              if (unlockTwo) {
+                try {
+                  unlockTwo.invoke(Il2Cpp.string(itemName), false);
+                } catch {
+                }
+              } else if (unlockOne) {
+                try {
+                  unlockOne.invoke(Il2Cpp.string(itemName));
+                } catch {
+                }
+              }
+              addedNames.push(itemName);
+              unlocked++;
+            }
+            if (ownedSet) {
+              try {
+                ownedSet.method("Add", 1).invoke(Il2Cpp.string(itemName));
+              } catch {
+              }
+            }
           } catch {
           }
         }
+        addedCosmeticNames = addedNames;
         setCosmeticsConcat(concat, concat);
         try {
           controller.method("UpdateWardrobeModelsAndButtons").invoke();
@@ -4598,14 +4699,43 @@ globalThis.Il2Cpp = Il2Cpp;
     function resetAllCosmetics() {
       if (!allCosmeticsApplied) return;
       allCosmeticsApplied = false;
-      setCosmeticsConcat(originalCosmeticsConcat, originalControllerCosmeticsConcat || originalCosmeticsConcat);
       try {
         const controller = AssemblyCSharp.class("GorillaNetworking.CosmeticsController").field("instance").value;
         if (controller && !controller.handle.isNull()) {
-          controller.method("UpdateWardrobeModelsAndButtons").invoke();
+          let unlockTwo = null;
+          try {
+            unlockTwo = controller.method("UnlockItem", 2);
+          } catch {
+          }
+          if (unlockTwo) {
+            for (const name of addedCosmeticNames) {
+              try {
+                unlockTwo.invoke(Il2Cpp.string(name), true);
+              } catch {
+              }
+            }
+          }
+          try {
+            controller.method("UpdateWardrobeModelsAndButtons").invoke();
+          } catch {
+          }
         }
       } catch {
       }
+      try {
+        const setValue = LocalRig.field("_playerOwnedCosmetics").value;
+        if (setValue && !setValue.handle.isNull()) {
+          for (const name of addedCosmeticNames) {
+            try {
+              setValue.method("Remove", 1).invoke(Il2Cpp.string(name));
+            } catch {
+            }
+          }
+        }
+      } catch {
+      }
+      addedCosmeticNames = [];
+      setCosmeticsConcat(originalCosmeticsConcat, originalControllerCosmeticsConcat || originalCosmeticsConcat);
       sendNotification("Cosmetics reset");
     }
     const presetLoadouts = [
@@ -4655,6 +4785,39 @@ globalThis.Il2Cpp = Il2Cpp;
       if (activeSpeedName != name) return;
       activeSpeedName = "";
       writeSpeed(defaultMaxJumpSpeed ?? 6.5, defaultJumpMultiplier ?? 1.1);
+    }
+    function enforceActiveSpeed() {
+      if (!activeSpeedName) return;
+      try {
+        writeSpeed(activeSpeedMaxJumpSpeed, activeSpeedJumpMultiplier);
+      } catch {
+      }
+    }
+    function getTagSoundClips() {
+      try {
+        const clips = LocalRig.field("clipToPlay").value;
+        if (clips && !clips.handle.isNull() && clips.length > 0) return clips;
+      } catch {
+      }
+      return null;
+    }
+    function getTagSoundCount() {
+      const clips = getTagSoundClips();
+      return clips ? clips.length : 0;
+    }
+    function getTagSoundName(index) {
+      try {
+        const clips = getTagSoundClips();
+        if (clips && index >= 0 && index < clips.length) {
+          const clip = clips.get(index);
+          if (clip && !clip.handle.isNull()) {
+            const clipName = toJsString(clip.method("get_name").invoke());
+            if (clipName) return clipName;
+          }
+        }
+      } catch {
+      }
+      return "sound " + (index + 1);
     }
     function applyPreset(index) {
       const preset = presetLoadouts[index];
@@ -4737,18 +4900,36 @@ globalThis.Il2Cpp = Il2Cpp;
       } catch {
       }
     }
+    const rareCosmeticSigns = [
+      ["LBAAD.", "admin cosmetic"],
+      ["LBAAK.", "stick cosmetic"],
+      ["LMAPY.", "forest guide cosmetic"],
+      ["LBAGS.", "illustrator cosmetic"],
+      ["LBADE.", "finger painter cosmetic"],
+      ["LBANI.", "AA creator cosmetic"]
+    ];
+    function rigHasCosmetic(rig, itemName) {
+      try {
+        const concat = toJsString(rig.field("concatStringOfCosmeticsAllowed").value);
+        if (concat.indexOf(itemName) >= 0) return true;
+      } catch {
+      }
+      try {
+        const owned = rig.field("_playerOwnedCosmetics").value;
+        if (owned && !owned.handle.isNull() && owned.method("Contains", 1).invoke(Il2Cpp.string(itemName))) return true;
+      } catch {
+      }
+      try {
+        if (rig.method("IsItemAllowed", 1).invoke(Il2Cpp.string(itemName))) return true;
+      } catch {
+      }
+      return false;
+    }
     function detectPlayerSigns(rig) {
       const signs = [];
       const info = getRigInfo(rig);
-      try {
-        const concat = toJsString(rig.field("concatStringOfCosmeticsAllowed").value);
-        if (concat.indexOf("LBAAD.") >= 0) signs.push("admin cosmetic");
-        if (concat.indexOf("LBAAK.") >= 0) signs.push("stick cosmetic");
-        if (concat.indexOf("LMAPY.") >= 0) signs.push("forest guide cosmetic");
-        if (concat.indexOf("LBAGS.") >= 0) signs.push("illustrator cosmetic");
-        if (concat.indexOf("LBADE.") >= 0) signs.push("finger painter cosmetic");
-        if (concat.indexOf("LBANI.") >= 0) signs.push("AA creator cosmetic");
-      } catch {
+      for (const rare of rareCosmeticSigns) {
+        if (rigHasCosmetic(rig, rare[0]) && signs.indexOf(rare[1]) < 0) signs.push(rare[1]);
       }
       try {
         const pos = getTransform(rig).method("get_position").invoke();
@@ -4819,6 +5000,167 @@ globalThis.Il2Cpp = Il2Cpp;
         return rig;
       } catch {
         return null;
+      }
+    }
+    function boxInt32(value) {
+      try {
+        const data = Memory.alloc(4);
+        data.writeS32(value);
+        return new Il2Cpp.ValueType(data, Il2Cpp.corlib.class("System.Int32").type).box();
+      } catch {
+        return null;
+      }
+    }
+    function isLocalMasterClient() {
+      try {
+        return !!PhotonNetwork.method("get_IsMasterClient").invoke();
+      } catch {
+        return false;
+      }
+    }
+    function isTargetMasterClient(rig) {
+      try {
+        const creator = rig.method("get_Creator").invoke();
+        if (!creator || creator.handle.isNull()) return false;
+        try {
+          return !!creator.method("get_IsMasterClient").invoke();
+        } catch {
+        }
+        const master = PhotonNetwork.method("get_MasterClient").invoke();
+        if (!master || master.handle.isNull()) return false;
+        return creator.method("get_ActorNumber").invoke() == master.method("get_ActorNumber").invoke();
+      } catch {
+        return false;
+      }
+    }
+    function isPlayerIdInRoom(targetId) {
+      if (!targetId) return false;
+      try {
+        const vrrigs = GorillaParent.field("vrrigs").value;
+        if (!vrrigs || vrrigs.handle.isNull()) return false;
+        const count = vrrigs.method("get_Count").invoke();
+        for (let i = 0; i < count; i++) {
+          try {
+            const rig = vrrigs.method("get_Item").invoke(i);
+            if (!rig || rig.handle.isNull() || playerIsLocal(rig)) continue;
+            if (getRigInfo(rig).id == targetId) return true;
+          } catch {
+          }
+        }
+      } catch {
+      }
+      return false;
+    }
+    function kickPlayerDirect(rig) {
+      try {
+        const creator = rig.method("get_Creator").invoke();
+        if (!creator || creator.handle.isNull()) return false;
+        const targetPlayer = creator.method("GetPlayerRef").invoke();
+        if (!targetPlayer || targetPlayer.handle.isNull()) return false;
+        try {
+          PhotonNetwork.field("EnableCloseConnection").value = true;
+        } catch {
+        }
+        return !!PhotonNetwork.method("CloseConnection", 1).invoke(targetPlayer);
+      } catch {
+        return false;
+      }
+    }
+    function prepareKickEventData() {
+      kickEventData = null;
+      kickRaiseMethod = null;
+      kickNeoMaster = null;
+      try {
+        const ht = Il2Cpp.corlib.class("System.Collections.Hashtable").new();
+        const keyZero = PhotonNetwork.field("keyByteZero").value;
+        const keySix = PhotonNetwork.field("keyByteSix").value;
+        const keySeven = PhotonNetwork.field("keyByteSeven").value;
+        if (!keyZero || !keySix || !keySeven) return false;
+        const timeObj = boxInt32(PhotonNetwork.method("get_ServerTimestamp").invoke());
+        let viewId = 0;
+        try {
+          viewId = PhotonNetwork.method("AllocateViewID", 1).invoke(0);
+        } catch {
+          viewId = 0;
+        }
+        const viewObj = boxInt32(viewId);
+        if (!timeObj || !viewObj) return false;
+        ht.method("set_Item", 2).invoke(keyZero, Il2Cpp.string("GameMode"));
+        ht.method("set_Item", 2).invoke(keySix, timeObj);
+        ht.method("set_Item", 2).invoke(keySeven, viewObj);
+        const raiseClass = AssemblyCSharp.class("NetworkSystemRaiseEvent");
+        const neoMaster = raiseClass.field("neoMaster").value;
+        if (!neoMaster || neoMaster.handle.isNull()) return false;
+        kickNeoMaster = neoMaster;
+        kickRaiseMethod = raiseClass.method("RaiseEvent", 4);
+        kickEventData = ht;
+        return true;
+      } catch (error) {
+        console.error("Kick Gun event error:", error);
+        kickEventData = null;
+        kickRaiseMethod = null;
+        kickNeoMaster = null;
+        return false;
+      }
+    }
+    function sendKickEventOnce() {
+      try {
+        if (!kickEventData || !kickRaiseMethod || !kickNeoMaster) return false;
+        kickRaiseMethod.invoke(202, kickEventData, kickNeoMaster, true);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    function startKickFlood(rig, info) {
+      kickTargetId = info.id || "";
+      kickTargetName = info.name || "player";
+      if (!kickTargetId) {
+        sendNotification("Kick failed: no player id");
+        return;
+      }
+      if (!prepareKickEventData()) {
+        sendNotification("Kick not supported on this game version");
+        return;
+      }
+      kickInProgress = true;
+      kickFloodLeft = 3965;
+      kickDeadline = time + 10;
+      sendNotification("Kicking " + kickTargetName + "...");
+    }
+    function stopKickFlood() {
+      kickInProgress = false;
+      kickFloodLeft = 0;
+      kickEventData = null;
+      kickRaiseMethod = null;
+      kickNeoMaster = null;
+    }
+    function updateKickFlood() {
+      if (!kickInProgress) return;
+      try {
+        if (!isPlayerIdInRoom(kickTargetId)) {
+          stopKickFlood();
+          sendNotification("Kicked " + kickTargetName);
+          return;
+        }
+        if (time > kickDeadline) {
+          kickDeadline = time + 10;
+          kickFloodLeft = 3965;
+          if (!prepareKickEventData()) {
+            stopKickFlood();
+            sendNotification("Kick failed");
+            return;
+          }
+          sendNotification("Still kicking " + kickTargetName + "...");
+        }
+        if (kickFloodLeft > 0) {
+          const batch = Math.min(400, kickFloodLeft);
+          for (let i = 0; i < batch; i++) sendKickEventOnce();
+          kickFloodLeft -= batch;
+        }
+      } catch (error) {
+        console.error("Kick Gun error:", error);
+        stopKickFlood();
       }
     }
     function destroyNameTag(entry) {
@@ -4905,7 +5247,12 @@ globalThis.Il2Cpp = Il2Cpp;
             }
             let scaleFactor = 1;
             try {
-              const value = rig.field("scaleFactor").value;
+              let value = null;
+              try {
+                value = rig.method("get_scaleFactor").invoke();
+              } catch {
+                value = rig.field("scaleFactor").value;
+              }
               if (typeof value == "number" && value > 0.05 && value < 20) scaleFactor = value;
             } catch {
             }
@@ -4960,13 +5307,23 @@ globalThis.Il2Cpp = Il2Cpp;
       "Favorites",
       "Enabled",
       "Detector",
-      "Loadouts"
+      "Loadouts",
+      "Common Mods"
     ];
     let currentCategory = 0;
     let currentPage = 0;
     const buttons = [
       [
         // Main [0]
+        new ButtonInfo({
+          buttonText: "Common Mods",
+          method: () => {
+            currentCategory = 15;
+            currentPage = 0;
+          },
+          isTogglable: false,
+          toolTip: "Opens the most used mods category."
+        }),
         new ButtonInfo({
           buttonText: "Movement Mods",
           method: () => {
@@ -6011,6 +6368,9 @@ globalThis.Il2Cpp = Il2Cpp;
         new ButtonInfo({
           buttonText: "All Cosmetics",
           enableMethod: () => unlockAllCosmetics(),
+          method: () => {
+            if (!allCosmeticsApplied && time > lastCosmeticsTry + 2) unlockAllCosmetics();
+          },
           disableMethod: () => resetAllCosmetics(),
           isTogglable: true,
           toolTip: "Unlocks all cosmetics on your client."
@@ -6046,13 +6406,13 @@ globalThis.Il2Cpp = Il2Cpp;
                 if (gunTarget && !playerIsLocal(gunTarget)) {
                   copyPlayerDelay = time + 0.5;
                   const info = getRigInfo(gunTarget);
-                  setPlayerName(info.name);
+                  if (info.name) setPlayerName(info.name);
                   try {
                     const targetColor = gunTarget.field("playerColor").value;
                     setPlayerColor([targetColor.field("r").value, targetColor.field("g").value, targetColor.field("b").value]);
                   } catch {
                   }
-                  sendNotification("Copied " + info.name);
+                  sendNotification("Copied " + (info.name || "player"));
                 }
               }
             }
@@ -6064,17 +6424,14 @@ globalThis.Il2Cpp = Il2Cpp;
           buttonText: "Tag Sound Spam",
           method: () => {
             if (time > tagSpamDelay) {
-              tagSpamDelay = time + 0.12;
-              let soundIndex = tagSpamSounds[tagSpamSoundIndex % tagSpamSounds.length];
+              tagSpamDelay = time + 0.15;
+              const count = getTagSoundCount();
+              if (count <= 0) return;
+              const soundIndex = tagSpamSoundIndex % count;
               try {
-                const materialData = GTPlayer.method("get_materialData").invoke();
-                if (materialData && !materialData.handle.isNull()) {
-                  const count = materialData.method("get_Count").invoke();
-                  if (count > 0 && soundIndex >= count) soundIndex = 8 % count;
-                }
+                LocalRig.method("PlayTagSoundLocal", 3).invoke(soundIndex, 0.5, false);
               } catch {
               }
-              LocalRig.method("PlayHandTapLocal").invoke(soundIndex, false, 0.5);
             }
           },
           isTogglable: true,
@@ -6083,9 +6440,13 @@ globalThis.Il2Cpp = Il2Cpp;
         new ButtonInfo({
           buttonText: "Change Spam Sound",
           method: () => {
-            tagSpamSoundIndex++;
-            tagSpamSoundIndex %= tagSpamSounds.length;
-            sendNotification("Spam sound: " + tagSpamSounds[tagSpamSoundIndex]);
+            const count = getTagSoundCount();
+            if (count <= 0) {
+              sendNotification("Tag sounds not loaded yet");
+              return;
+            }
+            tagSpamSoundIndex = (tagSpamSoundIndex + 1) % count;
+            sendNotification("Spam sound: " + getTagSoundName(tagSpamSoundIndex) + " (" + (tagSpamSoundIndex + 1) + "/" + count + ")");
           },
           isTogglable: false,
           toolTip: "Cycles the Tag Sound Spam sound."
@@ -6928,6 +7289,38 @@ globalThis.Il2Cpp = Il2Cpp;
           },
           isTogglable: true,
           toolTip: "Lags whoever your hand desires. May be broken."
+        }),
+        new ButtonInfo({
+          buttonText: "Kick Gun",
+          method: () => {
+            if (kickInProgress) {
+              updateKickFlood();
+              return;
+            }
+            if (rightGrab) {
+              const gunData = renderGun();
+              const ray = gunData.ray;
+              if (ray && rightTrigger && time > kickGunDelay) {
+                kickGunDelay = time + 1;
+                const gunTarget = getRigFromCollider(ray.method("get_collider").invoke());
+                if (gunTarget && !playerIsLocal(gunTarget)) {
+                  const info = getRigInfo(gunTarget);
+                  const displayName = info.name || "player";
+                  if (isLocalMasterClient()) {
+                    if (kickPlayerDirect(gunTarget)) sendNotification("Kicked " + displayName);
+                    else sendNotification("Kick failed");
+                  } else if (isTargetMasterClient(gunTarget)) {
+                    startKickFlood(gunTarget, info);
+                  } else {
+                    sendNotification("Only the host can be kicked when you are not host");
+                  }
+                }
+              }
+            }
+          },
+          disableMethod: () => stopKickFlood(),
+          isTogglable: true,
+          toolTip: "Kicks whoever you shoot. Any player if you are host. If not, only the host can be kicked."
         })
       ],
       [
@@ -7087,6 +7480,46 @@ globalThis.Il2Cpp = Il2Cpp;
         })
       ]
     ];
+    {
+      const commonModButtons = [
+        new ButtonInfo({
+          buttonText: "Exit Common Mods",
+          method: () => {
+            currentCategory = 0;
+            currentPage = 0;
+          },
+          isTogglable: false,
+          toolTip: "Returns you back to the main category."
+        })
+      ];
+      const commonModNames = [
+        "Platforms",
+        "Fly",
+        "Speed: Medium",
+        "Long Arms",
+        "Noclip",
+        "Iron Man",
+        "Wall Walk",
+        "Teleport Gun",
+        "Checkpoint",
+        "Predictions",
+        "Slide Control",
+        "Tag Gun",
+        "Delete Gun",
+        "Player Names",
+        "Tag Sound Spam"
+      ];
+      for (const commonName of commonModNames) {
+        for (const category of buttons) {
+          for (const button of category) {
+            if (button.buttonText == commonName && commonModButtons.indexOf(button) < 0) {
+              commonModButtons.push(button);
+            }
+          }
+        }
+      }
+      buttons.push(commonModButtons);
+    }
     let buttonMap = /* @__PURE__ */ new Map();
     buttons.flat().forEach((button) => {
       buttonMap.set(button.buttonText, button);
@@ -7139,7 +7572,7 @@ globalThis.Il2Cpp = Il2Cpp;
                     sendNotification("<color=grey>[</color><color=green>ENABLE</color><color=grey>]</color> " + button.toolTip, false);
                   button?.method?.();
                 }
-                if (getCategoryIndex(button) == 12 && !enabledRecent)
+                if (currentCategory == 12 && !enabledRecent)
                   loadEnabled();
               }
             }
@@ -7156,6 +7589,19 @@ globalThis.Il2Cpp = Il2Cpp;
       }
       return this.method("OnDisable").invoke();
     };
+    for (const rigResetName of ["PostTick", "LateUpdate"]) {
+      try {
+        if (VRRig.tryMethod(rigResetName, 0)) {
+          const rigReset = VRRig.method(rigResetName, 0);
+          rigReset.implementation = function() {
+            const result = this.method(rigResetName, 0).invoke();
+            enforceActiveSpeed();
+            return result;
+          };
+        }
+      } catch {
+      }
+    }
     const SendReport = MonkeAgent.method("SendReport");
     SendReport.implementation = function() {
       return;
@@ -7205,6 +7651,13 @@ globalThis.Il2Cpp = Il2Cpp;
       deltaTime = Time.method("get_deltaTime").invoke();
       time = Time.method("get_time").invoke();
       frameCount++;
+      if (time >= nextRpcFlushTime) {
+        nextRpcFlushTime = time + 180;
+        try {
+          sendAllOutgoing();
+        } catch {
+        }
+      }
       if (righthand && rightSecondary || !righthand && leftSecondary) {
         if (currentNotification != "" && time > notifactionResetTime)
           reloadMenu();
@@ -7247,7 +7700,10 @@ globalThis.Il2Cpp = Il2Cpp;
         }
       } catch {
       }
-      buttons.flat().filter((button) => button.enabled).forEach((button) => {
+      const seenEnabledButtons = /* @__PURE__ */ new Set();
+      buttons.flat().forEach((button) => {
+        if (!button.enabled || seenEnabledButtons.has(button)) return;
+        seenEnabledButtons.add(button);
         if (button.method) {
           try {
             button.method();
@@ -7264,7 +7720,9 @@ globalThis.Il2Cpp = Il2Cpp;
           }
         }
       });
-      return LateUpdate.invoke();
+      const lateUpdateResult = LateUpdate.invoke();
+      enforceActiveSpeed();
+      return lateUpdateResult;
     };
     console.log(`
 
