@@ -3799,7 +3799,7 @@ globalThis.Il2Cpp = Il2Cpp;
 //# sourceMappingURL=index.js.map
 ;
 (() => {
-  const version = "1.5.3";
+  const version = "1.5.4";
   let boardMaterial = null;
   let buttonClickDelay = 0;
   let menu = null;
@@ -6088,6 +6088,16 @@ globalThis.Il2Cpp = Il2Cpp;
             getTransform(GorillaTagger).method("set_localScale").invoke(oneVector);
           },
           toolTip: "Gives you longer arms."
+        }),
+        new ButtonInfo({
+          buttonText: `Long Arms 5'10"`,
+          method: () => {
+            getTransform(GorillaTagger).method("set_localScale").invoke([1.18, 1.18, 1.18]);
+          },
+          disableMethod: () => {
+            getTransform(GorillaTagger).method("set_localScale").invoke(oneVector);
+          },
+          toolTip: "Long arms fitted to 5'9 to 5'10. Arms fully stretch without floating."
         }),
         new ButtonInfo({
           buttonText: "Speed: Low",
