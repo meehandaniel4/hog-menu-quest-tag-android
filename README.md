@@ -94,6 +94,18 @@ sh run-from-mac.sh --foreground
 
 The script uses `adb` from the MoltenVR platform-tools folder if it exists, or `adb` from `PATH`. Set `ADB=/path/to/adb` to use a different one. Set `ANDROID_SERIAL` if more than one device is connected.
 
+## Mac app (Hog Menu Helper)
+
+`mac-app/Hog Menu Helper.app` is a simple Mac app for the same USB steps, with buttons. It works with any menu, not only this one:
+
+1. **Connect your Quest.** Connect by USB, accept **Allow USB debugging?**, then press **Refresh**. The app shows the headset, root state, and whether Gorilla Tag is running.
+2. **Root the Quest (one time).** Press **Install Tiramisu (root tool)**. The app downloads the Tiramisu APK from its GitHub releases and installs it on the Quest. Then open Tiramisu in the headset (**Unknown Sources**), press **Root**, and allow superuser for shell in SukiSU Nova. Tiramisu is a kernel root tool from another project. It changes your headset, so use it at your own risk. Press **Refresh** when root works.
+3. **Choose your menu.** Press **Choose ZIP...** or **Choose Folder...**. The app sets **Name on Quest** and **Script to run** from the files. Change them if you want another name or script.
+4. **Copy to Quest.** The files go to `/storage/emulated/0/Download/<name>` on the Quest.
+5. **Run it.** Open Gorilla Tag, then press **Inject over USB**. This runs `su -c "sh '/storage/emulated/0/Download/<name>/<script>'"` on the Quest. **Copy Command** copies that command so you can paste it in Termux instead.
+
+Extras in **Extra options** are added to the command, for example `--foreground` for this launcher. To rebuild the app from its source, run `sh mac-app/build.sh`.
+
 ## Diagnostics and options
 
 Keep the injector attached so logs stay visible:
@@ -149,6 +161,8 @@ npm run check
 |---|---|
 | `run-android.sh` | Convenient on-device entry point |
 | `run-from-mac.sh` | Copies the menu to the Quest over USB and runs it |
+| `mac-app/HogHelper.swift` | Source of the Mac helper app (root, copy and inject with buttons) |
+| `mac-app/build.sh` | Builds `mac-app/Hog Menu Helper.app` |
 | `android/run-on-device.sh` | Rooted Android launcher and checks |
 | `android/agent.js` | Generated single-file Frida agent |
 | `android/vendor/frida-inject` | Official Frida 17.18.0 Android ARM64 injector |

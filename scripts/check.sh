@@ -8,6 +8,7 @@ bash -n scripts/build-agent.sh
 sh -n run-android.sh
 sh -n run-from-mac.sh
 sh -n android/run-on-device.sh
+sh -n mac-app/build.sh
 node --check android/agent.js
 
 test -s android/agent.js
