@@ -77,7 +77,7 @@ You must run the launcher again each time Gorilla Tag starts a new process.
 
 ## Run from a Mac with USB
 
-If the Quest is connected to a Mac by USB, you do not need Termux or the unzip step. The `run-from-mac.sh` script copies the current files from this folder to `/storage/emulated/0/Download/hog-menu-quest-tag-android` on the Quest, then starts the same on-device launcher.
+If the Quest is connected to a Mac by USB, you do not need Termux or the unzip step. The `run-from-mac.sh` script deletes the old menu folder `/storage/emulated/0/Download/hog-menu-quest-tag-android` on the Quest, copies the current files from this folder there, then starts the same on-device launcher.
 
 1. Connect the Quest by USB and accept **Allow USB debugging?** in the headset.
 2. In a terminal in this folder, run:
@@ -101,7 +101,7 @@ The script uses `adb` from the MoltenVR platform-tools folder if it exists, or `
 1. **Connect your Quest.** Connect by USB, accept **Allow USB debugging?**, then press **Refresh**. The app shows the headset, root state, and whether Gorilla Tag is running.
 2. **Root the Quest (one time).** Press **Install Tiramisu (root tool)**. The app downloads the Tiramisu APK from its GitHub releases and installs it on the Quest. Then open Tiramisu in the headset (**Unknown Sources**), press **Root**, and allow superuser for shell in SukiSU Nova. Tiramisu is a kernel root tool from another project. It changes your headset, so use it at your own risk. Press **Refresh** when root works.
 3. **Choose your menu.** Press **Choose ZIP...** or **Choose Folder...**. The app sets **Name on Quest** and **Script to run** from the files. Change them if you want another name or script.
-4. **Copy to Quest.** The files go to `/storage/emulated/0/Download/<name>` on the Quest.
+4. **Copy to Quest.** The app deletes the old folder with that name on the Quest first, so old files cannot mix with the new copy. Then the files go to `/storage/emulated/0/Download/<name>`.
 5. **Run it.** Open Gorilla Tag, then press **Inject over USB**. This runs `su -c "sh '/storage/emulated/0/Download/<name>/<script>'"` on the Quest. **Copy Command** copies that command so you can paste it in Termux instead.
 
 Extras in **Extra options** are added to the command, for example `--foreground` for this launcher. To rebuild the app from its source, run `sh mac-app/build.sh`.

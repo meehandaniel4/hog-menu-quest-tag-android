@@ -475,9 +475,14 @@ final class AppState: ObservableObject {
                 return
             }
             state.logLine("[*] Copying \(folder) to the Quest...")
+            state.logLine("[*] Removing any old copy at \(target) first...")
             let rm = state.runAdb(["shell", "rm -rf '\(target)'"])
             if rm.status != 0 {
-                state.logLine("[!] Could not replace \(target): \(rm.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+                state.logLine("[!] Could not delete the old copy at \(target): \(rm.output.trimmingCharacters(in: .whitespacesAndNewlines))")
+                return
+            }
+            if state.runAdb(["shell", "test -e '\(target)'"]).status == 0 {
+                state.logLine("[!] The old copy at \(target) is still on the Quest. Nothing was copied.")
                 return
             }
             let push = state.runAdb(["push", source, target])

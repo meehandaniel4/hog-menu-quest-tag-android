@@ -95,6 +95,9 @@ if ! "$ADB_BIN" shell "su -c id" 2>/dev/null | grep -q 'uid=0'; then
     exit 1
 fi
 
+echo "[*] Removing old menu files on the Quest..."
+"$ADB_BIN" shell "rm -rf '$DEVICE_DIR'" || exit 1
+
 echo "[*] Copying menu files to the Quest..."
 "$ADB_BIN" shell "mkdir -p '$DEVICE_DIR/android/vendor'" || exit 1
 
