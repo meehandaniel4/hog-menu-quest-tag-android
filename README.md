@@ -75,6 +75,25 @@ The launcher copies the executable and combined agent to `/data/local/tmp/hog-me
 
 You must run the launcher again each time Gorilla Tag starts a new process.
 
+## Run from a Mac with USB
+
+If the Quest is connected to a Mac by USB, you do not need Termux or the unzip step. The `run-from-mac.sh` script copies the current files from this folder to `/storage/emulated/0/Download/hog-menu-quest-tag-android` on the Quest, then starts the same on-device launcher.
+
+1. Connect the Quest by USB and accept **Allow USB debugging?** in the headset.
+2. In a terminal in this folder, run:
+
+   ```sh
+   sh run-from-mac.sh
+   ```
+
+All options of `android/run-on-device.sh` work, for example:
+
+```sh
+sh run-from-mac.sh --foreground
+```
+
+The script uses `adb` from the MoltenVR platform-tools folder if it exists, or `adb` from `PATH`. Set `ADB=/path/to/adb` to use a different one. Set `ANDROID_SERIAL` if more than one device is connected.
+
 ## Diagnostics and options
 
 Keep the injector attached so logs stay visible:
@@ -129,6 +148,7 @@ npm run check
 | Path | Purpose |
 |---|---|
 | `run-android.sh` | Convenient on-device entry point |
+| `run-from-mac.sh` | Copies the menu to the Quest over USB and runs it |
 | `android/run-on-device.sh` | Rooted Android launcher and checks |
 | `android/agent.js` | Generated single-file Frida agent |
 | `android/vendor/frida-inject` | Official Frida 17.18.0 Android ARM64 injector |

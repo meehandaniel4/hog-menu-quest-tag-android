@@ -6,6 +6,7 @@ cd "$ROOT_DIR"
 
 bash -n scripts/build-agent.sh
 sh -n run-android.sh
+sh -n run-from-mac.sh
 sh -n android/run-on-device.sh
 node --check android/agent.js
 
