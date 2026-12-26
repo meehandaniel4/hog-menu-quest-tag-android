@@ -1,11 +1,10 @@
 #!/bin/sh
-# Run Hog Menu from a Mac to a Quest connected by USB.
-# Copies the current menu files in this folder to the Quest, then starts the
-# on-device launcher. No unzip step is needed on the Quest.
+# Start Hog Menu on a Quest connected by USB.
+# This script only runs the launcher that is already on the Quest. Copy the
+# menu files first with install-from-mac.sh. Open Gorilla Tag before running.
 
 set -u
 
-ROOT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd)
 DEVICE_DIR="/storage/emulated/0/Download/hog-menu-quest-tag-android"
 DEFAULT_ADB="$HOME/Library/Application Support/MoltenVR/bin/platform-tools/adb"
 
@@ -13,9 +12,12 @@ usage() {
     cat <<'EOF'
 Usage: sh run-from-mac.sh [options]
 
-Copies the menu files in this folder to a Quest connected by USB, then runs
-the on-device launcher. The Quest needs USB debugging on and the
-"Allow USB debugging?" prompt accepted.
+Runs the Hog Menu launcher on a Quest connected by USB, while Gorilla Tag is
+open. The menu files must already be on the Quest: copy them first with
+sh install-from-mac.sh.
+
+The Quest needs USB debugging on, the "Allow USB debugging?" prompt accepted,
+and root.
 
 Options:
   --foreground       Keep the injector attached and show logs; Ctrl-C unloads the menu
@@ -50,6 +52,21 @@ for arg in "$@"; do
     ARGS="$ARGS $arg"
 done
 
+TARGET="com.AnotherAxiom.GorillaTag"
+NEED_TARGET=0
+for arg in "$@"; do
+    if [ "$NEED_TARGET" -eq 1 ]; then
+        TARGET="$arg"
+        NEED_TARGET=0
+    elif [ "$arg" = "--target" ]; then
+        NEED_TARGET=1
+    fi
+done
+if [ "$NEED_TARGET" -eq 1 ]; then
+    echo "[!] --target needs a value." >&2
+    exit 2
+fi
+
 if [ -n "${ADB:-}" ]; then
     ADB_BIN="$ADB"
 elif [ -x "$DEFAULT_ADB" ]; then
@@ -60,14 +77,6 @@ else
     echo "[!] adb was not found. Install Android platform-tools or set ADB=/path/to/adb." >&2
     exit 1
 fi
-
-for file in run-android.sh android/run-on-device.sh android/agent.js \
-    android/vendor/frida-inject android/vendor/frida-inject.sha256; do
-    if [ ! -f "$ROOT_DIR/$file" ]; then
-        echo "[!] Missing $file. Run this script from the full menu folder." >&2
-        exit 1
-    fi
-done
 
 LIST=$("$ADB_BIN" devices 2>/dev/null | awk 'NR>1 && NF>=2')
 if [ -z "$LIST" ]; then
@@ -95,24 +104,17 @@ if ! "$ADB_BIN" shell "su -c id" 2>/dev/null | grep -q 'uid=0'; then
     exit 1
 fi
 
-echo "[*] Removing old menu files on the Quest..."
-"$ADB_BIN" shell "rm -rf '$DEVICE_DIR'" || exit 1
+if ! "$ADB_BIN" shell "test -f '$DEVICE_DIR/run-android.sh'" >/dev/null 2>&1; then
+    echo "[!] The menu is not on the Quest yet. Copy it first:" >&2
+    echo "    sh install-from-mac.sh" >&2
+    exit 1
+fi
 
-echo "[*] Copying menu files to the Quest..."
-"$ADB_BIN" shell "mkdir -p '$DEVICE_DIR/android/vendor'" || exit 1
-
-copy_file() {
-    if ! "$ADB_BIN" push "$ROOT_DIR/$1" "$DEVICE_DIR/$1" >/dev/null; then
-        echo "[!] Could not copy $1 to the Quest." >&2
-        exit 1
-    fi
-}
-
-copy_file run-android.sh
-copy_file android/run-on-device.sh
-copy_file android/agent.js
-copy_file android/vendor/frida-inject
-copy_file android/vendor/frida-inject.sha256
+if ! "$ADB_BIN" shell "su -c 'pidof $TARGET'" 2>/dev/null | tr -d '\r' | grep -Eq '^[0-9]+( [0-9]+)*$'; then
+    echo "[!] $TARGET is not running on the Quest." >&2
+    echo "    Open Gorilla Tag, wait until it finishes loading, then run this script again." >&2
+    exit 1
+fi
 
 REMOTE="su -c \"sh '$DEVICE_DIR/run-android.sh'$ARGS\""
 if [ "$FOREGROUND" -eq 1 ]; then

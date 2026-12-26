@@ -77,14 +77,24 @@ You must run the launcher again each time Gorilla Tag starts a new process.
 
 ## Run from a Mac with USB
 
-If the Quest is connected to a Mac by USB, you do not need Termux or the unzip step. The `run-from-mac.sh` script deletes the old menu folder `/storage/emulated/0/Download/hog-menu-quest-tag-android` on the Quest, copies the current files from this folder there, then starts the same on-device launcher.
+If the Quest is connected to a Mac by USB, you do not need Termux or the unzip step. Two scripts do the two steps: one copies the menu files, and one starts the menu.
 
 1. Connect the Quest by USB and accept **Allow USB debugging?** in the headset.
-2. In a terminal in this folder, run:
+2. In a terminal in this folder, copy the menu files to the Quest:
+
+   ```sh
+   sh install-from-mac.sh
+   ```
+
+   This script deletes the old menu folder `/storage/emulated/0/Download/hog-menu-quest-tag-android` on the Quest first, so old files cannot mix with the new copy. It only copies files. It does not start the menu and does not need root.
+3. Open Gorilla Tag on the Quest and wait until the game has finished loading.
+4. Start the menu from the Mac:
 
    ```sh
    sh run-from-mac.sh
    ```
+
+   This script only runs the launcher that is already on the Quest. It does not copy files. It checks that the Quest has root, that the menu files are on the Quest, and that Gorilla Tag is open.
 
 All options of `android/run-on-device.sh` work, for example:
 
@@ -92,7 +102,7 @@ All options of `android/run-on-device.sh` work, for example:
 sh run-from-mac.sh --foreground
 ```
 
-The script uses `adb` from the MoltenVR platform-tools folder if it exists, or `adb` from `PATH`. Set `ADB=/path/to/adb` to use a different one. Set `ANDROID_SERIAL` if more than one device is connected.
+Both scripts use `adb` from the MoltenVR platform-tools folder if it exists, or `adb` from `PATH`. Set `ADB=/path/to/adb` to use a different one. Set `ANDROID_SERIAL` if more than one device is connected.
 
 ## Mac app (Hog Menu Helper)
 
@@ -160,7 +170,8 @@ npm run check
 | Path | Purpose |
 |---|---|
 | `run-android.sh` | Convenient on-device entry point |
-| `run-from-mac.sh` | Copies the menu to the Quest over USB and runs it |
+| `install-from-mac.sh` | Copies the menu files to the Quest over USB and deletes the old menu folder first |
+| `run-from-mac.sh` | Runs the on-device launcher on the Quest over USB while Gorilla Tag is open |
 | `mac-app/HogHelper.swift` | Source of the Mac helper app (root, copy and inject with buttons) |
 | `mac-app/build.sh` | Builds `mac-app/Hog Menu Helper.app` |
 | `android/run-on-device.sh` | Rooted Android launcher and checks |
