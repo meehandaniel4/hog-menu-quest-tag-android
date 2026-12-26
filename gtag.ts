@@ -5,7 +5,7 @@ declare const Il2Cpp: any;
 declare const console: any;
 declare const XRNode: any;
 
-const version = "1.5.2";
+const version = "1.5.3";
 let boardMaterial = null;
 let buttonClickDelay = 0.0;
 let menu = null;
@@ -182,7 +182,6 @@ Il2Cpp.perform(() => {
 
     const GorillaTagger = GorillaTaggerClass.field("_instance").value;
     const GorillaParent = GorillaParentClass.field("instance").value;
-    const MonkeAgentInst = MonkeAgent.field("instance").value;
     const NetworkSystem = NetworkSystemClass.field("Instance").value;
     const rigidbody = GorillaTagger.field("<rigidbody>k__BackingField").value;
 
@@ -298,9 +297,15 @@ Il2Cpp.perform(() => {
     }
 
     function sendAllOutgoing() {
-        try { MonkeAgentInst.field("rpcErrorMax").value = 2147483647; } catch { }
-        try { MonkeAgentInst.field("rpcCallLimit").value = 2147483647; } catch { }
-        try { MonkeAgentInst.field("logErrorMax").value = 2147483647; } catch { }
+        try {
+            // Always read the live MonkeAgent instance so a stale object is never written to.
+            const agent = MonkeAgent.field("instance").value;
+            if (agent && !agent.handle.isNull()) {
+                try { agent.field("rpcErrorMax").value = 2147483647; } catch { }
+                try { agent.field("rpcCallLimit").value = 2147483647; } catch { }
+                try { agent.field("logErrorMax").value = 2147483647; } catch { }
+            }
+        } catch { }
         try { PhotonNetwork.method("set_MaxResendsBeforeDisconnect").invoke(2147483647); } catch { }
         try { PhotonNetwork.method("set_QuickResends").invoke(2147483647); } catch { }
         try { PhotonNetwork.method("SendAllOutgoingCommands").invoke(); } catch { }
@@ -3799,20 +3804,6 @@ Il2Cpp.perform(() => {
         return this.method("OnDisable").invoke();
     };
 
-    // The game resets jump speed in VRRig (PostTick in new builds, LateUpdate in old builds).
-    for (const rigResetName of ["PostTick", "LateUpdate"]) {
-        try {
-            if (VRRig.tryMethod(rigResetName, 0)) {
-                const rigReset = VRRig.method(rigResetName, 0);
-                rigReset.implementation = function () {
-                    const result = this.method(rigResetName, 0).invoke();
-                    enforceActiveSpeed();
-                    return result;
-                };
-            }
-        } catch { }
-    }
-
     const SendReport = MonkeAgent.method("SendReport");
     SendReport.implementation = function () {
         return;
@@ -3951,6 +3942,9 @@ Il2Cpp.perform(() => {
             }
         });
 
+        // Apply the active speed right before the game movement code runs, so the
+        // game reset in VRRig.PostTick cannot remove it before it is used.
+        enforceActiveSpeed();
         const lateUpdateResult = LateUpdate.invoke();
         enforceActiveSpeed();
         return lateUpdateResult;

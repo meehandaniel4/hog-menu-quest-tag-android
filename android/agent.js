@@ -3799,7 +3799,7 @@ globalThis.Il2Cpp = Il2Cpp;
 //# sourceMappingURL=index.js.map
 ;
 (() => {
-  const version = "1.5.2";
+  const version = "1.5.3";
   let boardMaterial = null;
   let buttonClickDelay = 0;
   let menu = null;
@@ -3944,7 +3944,6 @@ globalThis.Il2Cpp = Il2Cpp;
     const TextMeshPro = UnityTextMeshPro.class("TMPro.TextMeshPro");
     const GorillaTagger = GorillaTaggerClass.field("_instance").value;
     const GorillaParent = GorillaParentClass.field("instance").value;
-    const MonkeAgentInst = MonkeAgent.field("instance").value;
     const NetworkSystem = NetworkSystemClass.field("Instance").value;
     const rigidbody = GorillaTagger.field("<rigidbody>k__BackingField").value;
     const LocalRig = GorillaTagger.field("offlineVRRig").value;
@@ -4032,15 +4031,21 @@ globalThis.Il2Cpp = Il2Cpp;
     }
     function sendAllOutgoing() {
       try {
-        MonkeAgentInst.field("rpcErrorMax").value = 2147483647;
-      } catch {
-      }
-      try {
-        MonkeAgentInst.field("rpcCallLimit").value = 2147483647;
-      } catch {
-      }
-      try {
-        MonkeAgentInst.field("logErrorMax").value = 2147483647;
+        const agent = MonkeAgent.field("instance").value;
+        if (agent && !agent.handle.isNull()) {
+          try {
+            agent.field("rpcErrorMax").value = 2147483647;
+          } catch {
+          }
+          try {
+            agent.field("rpcCallLimit").value = 2147483647;
+          } catch {
+          }
+          try {
+            agent.field("logErrorMax").value = 2147483647;
+          } catch {
+          }
+        }
       } catch {
       }
       try {
@@ -7570,19 +7575,6 @@ globalThis.Il2Cpp = Il2Cpp;
       }
       return this.method("OnDisable").invoke();
     };
-    for (const rigResetName of ["PostTick", "LateUpdate"]) {
-      try {
-        if (VRRig.tryMethod(rigResetName, 0)) {
-          const rigReset = VRRig.method(rigResetName, 0);
-          rigReset.implementation = function() {
-            const result = this.method(rigResetName, 0).invoke();
-            enforceActiveSpeed();
-            return result;
-          };
-        }
-      } catch {
-      }
-    }
     const SendReport = MonkeAgent.method("SendReport");
     SendReport.implementation = function() {
       return;
@@ -7701,6 +7693,7 @@ globalThis.Il2Cpp = Il2Cpp;
           }
         }
       });
+      enforceActiveSpeed();
       const lateUpdateResult = LateUpdate.invoke();
       enforceActiveSpeed();
       return lateUpdateResult;
